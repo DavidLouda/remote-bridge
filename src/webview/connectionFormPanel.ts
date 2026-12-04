@@ -26,6 +26,9 @@ export class ConnectionFormPanel {
     // ID of the connection being edited (null when creating new)
     private _editingId: string | null = null;
 
+    // Set once the panel is disposed; async handlers must not post to a dead webview
+    private _disposed = false;
+
     private constructor(
         panel: vscode.WebviewPanel,
         private readonly _extensionUri: vscode.Uri,
@@ -40,7 +43,9 @@ export class ConnectionFormPanel {
 
         // Handle messages from the webview
         this._panel.webview.onDidReceiveMessage(
-            (msg) => this._handleMessage(msg),
+            (msg) => {
+                this._handleMessage(msg).catch(() => undefined);
+            },
             null,
             this._disposables
         );
@@ -150,6 +155,7 @@ export class ConnectionFormPanel {
     }
 
     private _dispose(): void {
+        this._disposed = true;
         ConnectionFormPanel._instance = undefined;
         for (const d of this._disposables) {
             d.dispose();
@@ -190,6 +196,18 @@ export class ConnectionFormPanel {
         }
     }
 
+    /** Post to the webview, ignoring failures when the panel was closed in the meantime. */
+    private async _safePost(message: unknown): Promise<void> {
+        if (this._disposed) {
+            return;
+        }
+        try {
+            await this._panel.webview.postMessage(message);
+        } catch {
+            // Panel disposed while the request was in flight
+        }
+    }
+
     // ─── Save ───────────────────────────────────────────────────
 
     private async _handleSave(
@@ -197,22 +215,35 @@ export class ConnectionFormPanel {
         editingId: string | null
     ): Promise<void> {
         try {
-            const password = data.password as string | undefined;
-            const passphrase = data.passphrase as string | undefined;
-
             const configData = this._mapFormToConfig(data);
 
+            // Secrets of sections that are off (other auth method, no proxy, no jump host)
+            // are not stored; when editing they are cleared ('' deletes the stored secret).
+            const unused = editingId ? '' : undefined;
+            const password = configData.authMethod === 'password'
+                ? data.password as string | undefined
+                : unused;
+            const passphrase = configData.authMethod === 'key' && configData.hasPassphrase
+                ? data.passphrase as string | undefined
+                : unused;
+
             // Extract proxy password — store in SecretStorage, not in config
-            let proxyPassword: string | undefined;
+            let proxyPassword: string | undefined = configData.proxy ? undefined : unused;
             if (configData.proxy?.password) {
                 proxyPassword = configData.proxy.password;
+            }
+            if (configData.proxy) {
                 delete configData.proxy.password;
             }
 
             // Extract jump host secrets from form data
             const jumpData = data.jumpHost as Record<string, unknown> | undefined;
-            const jumpPassword = jumpData?.password as string | undefined;
-            const jumpPassphrase = jumpData?.passphrase as string | undefined;
+            const jumpPassword = configData.jumpHost?.authMethod === 'password'
+                ? jumpData?.password as string | undefined
+                : unused;
+            const jumpPassphrase = configData.jumpHost?.authMethod === 'key' && configData.jumpHost.hasPassphrase
+                ? jumpData?.passphrase as string | undefined
+                : unused;
 
             if (editingId) {
                 // Edit existing
@@ -237,7 +268,7 @@ export class ConnectionFormPanel {
                 );
             }
 
-            await this._panel.webview.postMessage({
+            await this._safePost({
                 type: 'saveResult',
                 success: true,
                 labels: { saveBtn: vscode.l10n.t('Save') },
@@ -253,7 +284,7 @@ export class ConnectionFormPanel {
             );
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            await this._panel.webview.postMessage({
+            await this._safePost({
                 type: 'saveResult',
                 success: false,
                 message: vscode.l10n.t('Failed to save: {0}', message),
@@ -265,10 +296,11 @@ export class ConnectionFormPanel {
     // ─── Test Connection ────────────────────────────────────────
 
     private async _handleTest(data: Record<string, unknown>): Promise<void> {
+        const editingId = this._editingId;
         try {
-            await this._withTempAdapter(data, async () => undefined);
+            await this._withTempAdapter(data, editingId, async () => undefined);
 
-            await this._panel.webview.postMessage({
+            await this._safePost({
                 type: 'testResult',
                 success: true,
                 message: vscode.l10n.t('Connection successful!'),
@@ -276,7 +308,7 @@ export class ConnectionFormPanel {
             });
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            await this._panel.webview.postMessage({
+            await this._safePost({
                 type: 'testResult',
                 success: false,
                 message: vscode.l10n.t('Connection failed: {0}', message),
@@ -286,20 +318,21 @@ export class ConnectionFormPanel {
     }
 
     private async _handleDetectHome(data: Record<string, unknown>): Promise<void> {
+        const editingId = this._editingId;
         try {
             const protocol = data.protocol as ConnectionProtocol;
             if (protocol !== 'ssh' && protocol !== 'sftp') {
                 throw new Error(vscode.l10n.t('Home directory detection is only available for SSH/SFTP connections.'));
             }
 
-            const detectedPath = await this._withTempAdapter(data, async (adapter) => {
+            const detectedPath = await this._withTempAdapter(data, editingId, async (adapter) => {
                 if (!(adapter instanceof SshAdapter)) {
                     throw new Error(vscode.l10n.t('Home directory detection is only available for SSH/SFTP connections.'));
                 }
                 return adapter.detectHomeDirectory();
             });
 
-            await this._panel.webview.postMessage({
+            await this._safePost({
                 type: 'detectHomeResult',
                 success: true,
                 path: detectedPath,
@@ -308,7 +341,7 @@ export class ConnectionFormPanel {
             });
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            await this._panel.webview.postMessage({
+            await this._safePost({
                 type: 'detectHomeResult',
                 success: false,
                 message: vscode.l10n.t('Home directory detection failed: {0}', message),
@@ -319,9 +352,10 @@ export class ConnectionFormPanel {
 
     private async _withTempAdapter<T>(
         data: Record<string, unknown>,
+        editingId: string | null,
         handler: (adapter: SshAdapter | FtpAdapter) => Promise<T>
     ): Promise<T> {
-        const adapter = await this._createTempAdapter(data);
+        const adapter = await this._createTempAdapter(data, editingId);
         try {
             await adapter.connect();
             return await handler(adapter);
@@ -331,24 +365,35 @@ export class ConnectionFormPanel {
         }
     }
 
-    private async _createTempAdapter(data: Record<string, unknown>): Promise<SshAdapter | FtpAdapter> {
+    private async _createTempAdapter(data: Record<string, unknown>, editingId: string | null): Promise<SshAdapter | FtpAdapter> {
         const protocol = data.protocol as ConnectionProtocol;
+        const typedProxy = data.proxy as Record<string, unknown> | undefined;
+        const typedJump = data.jumpHost as Record<string, unknown> | undefined;
+        // Values typed in the form win over stored secrets (the stored ones are only a fallback).
         let password = (data.password as string) || '';
         let passphrase = (data.passphrase as string) || '';
-        let proxyPassword = '';
-        let jumpPassword = '';
-        let jumpPassphrase = '';
+        let proxyPassword = (typedProxy?.password as string) || '';
+        let jumpPassword = (typedJump?.password as string) || '';
+        let jumpPassphrase = (typedJump?.passphrase as string) || '';
 
-        if (this._editingId) {
+        // editingId is captured when the request started: the panel may be re-used
+        // for another connection while the secret lookups below are pending.
+        if (editingId) {
             if (!password) {
-                password = (await this._secrets.get(secretKeyForPassword(this._editingId))) ?? '';
+                password = (await this._secrets.get(secretKeyForPassword(editingId))) ?? '';
             }
             if (!passphrase) {
-                passphrase = (await this._secrets.get(secretKeyForPassphrase(this._editingId))) ?? '';
+                passphrase = (await this._secrets.get(secretKeyForPassphrase(editingId))) ?? '';
             }
-            proxyPassword = (await this._secrets.get(secretKeyForProxyPassword(this._editingId))) ?? '';
-            jumpPassword = (await this._secrets.get(secretKeyForJumpPassword(this._editingId))) ?? '';
-            jumpPassphrase = (await this._secrets.get(secretKeyForJumpPassphrase(this._editingId))) ?? '';
+            if (!proxyPassword) {
+                proxyPassword = (await this._secrets.get(secretKeyForProxyPassword(editingId))) ?? '';
+            }
+            if (!jumpPassword) {
+                jumpPassword = (await this._secrets.get(secretKeyForJumpPassword(editingId))) ?? '';
+            }
+            if (!jumpPassphrase) {
+                jumpPassphrase = (await this._secrets.get(secretKeyForJumpPassphrase(editingId))) ?? '';
+            }
         }
 
         const tempConfig: ConnectionConfig = {
@@ -386,7 +431,7 @@ export class ConnectionFormPanel {
         });
 
         if (result && result.length > 0) {
-            await this._panel.webview.postMessage({
+            await this._safePost({
                 type: 'keySelected',
                 path: result[0].fsPath,
             });
@@ -492,47 +537,49 @@ export class ConnectionFormPanel {
         // Proxy
         if (data.proxy && typeof data.proxy === 'object') {
             const p = data.proxy as Record<string, unknown>;
-            if (p.host && p.port) {
-                const proxyPortInput = Number(p.port);
-                if (!Number.isInteger(proxyPortInput) || proxyPortInput < 1 || proxyPortInput > 65535) {
-                    throw new Error(vscode.l10n.t('Invalid proxy port: {0}', String(p.port)));
-                }
-                const proxyType = p.type as 'socks4' | 'socks5' | 'http';
-                if (proxyType !== 'socks4' && proxyType !== 'socks5' && proxyType !== 'http') {
-                    throw new Error(vscode.l10n.t('Invalid proxy type: {0}', String(p.type)));
-                }
-                config.proxy = {
-                    type: proxyType,
-                    host: (p.host as string).replace(/[\r\n\0]/g, ''),
-                    port: proxyPortInput,
-                    username: (p.username as string) || undefined,
-                    password: (p.password as string) || undefined,
-                };
+            if (!p.host || !p.port) {
+                throw new Error(vscode.l10n.t('Proxy host and a valid proxy port are required.'));
             }
+            const proxyPortInput = Number(p.port);
+            if (!Number.isInteger(proxyPortInput) || proxyPortInput < 1 || proxyPortInput > 65535) {
+                throw new Error(vscode.l10n.t('Invalid proxy port: {0}', String(p.port)));
+            }
+            const proxyType = p.type as 'socks4' | 'socks5' | 'http';
+            if (proxyType !== 'socks4' && proxyType !== 'socks5' && proxyType !== 'http') {
+                throw new Error(vscode.l10n.t('Invalid proxy type: {0}', String(p.type)));
+            }
+            config.proxy = {
+                type: proxyType,
+                host: (p.host as string).replace(/[\r\n\0]/g, ''),
+                port: proxyPortInput,
+                username: (p.username as string) || undefined,
+                password: (p.password as string) || undefined,
+            };
         }
 
         // Jump Host (SSH/SFTP only, mutually exclusive with proxy)
         if ((protocol === 'ssh' || protocol === 'sftp') && data.jumpHost && typeof data.jumpHost === 'object') {
             const j = data.jumpHost as Record<string, unknown>;
-            if (j.host && j.port) {
-                const jumpPortInput = Number(j.port);
-                if (!Number.isInteger(jumpPortInput) || jumpPortInput < 1 || jumpPortInput > 65535) {
-                    throw new Error(vscode.l10n.t('Invalid jump host port: {0}', String(j.port)));
-                }
-                const jumpAuthMethod = (j.authMethod as string) || 'password';
-                config.jumpHost = {
-                    host: (j.host as string).trim().replace(/[\r\n\0]/g, ''),
-                    port: jumpPortInput,
-                    username: (j.username as string) || '',
-                    authMethod: jumpAuthMethod as ConnectionConfig['authMethod'],
-                };
-                if (jumpAuthMethod === 'key') {
-                    config.jumpHost.privateKeyPath = (j.privateKeyPath as string) || undefined;
-                    config.jumpHost.hasPassphrase = !!j.hasPassphrase;
-                }
-                if (jumpAuthMethod === 'agent') {
-                    config.jumpHost.agent = (j.agent as string) || undefined;
-                }
+            if (!j.host || !j.port) {
+                throw new Error(vscode.l10n.t('Jump host and a valid jump port are required.'));
+            }
+            const jumpPortInput = Number(j.port);
+            if (!Number.isInteger(jumpPortInput) || jumpPortInput < 1 || jumpPortInput > 65535) {
+                throw new Error(vscode.l10n.t('Invalid jump host port: {0}', String(j.port)));
+            }
+            const jumpAuthMethod = (j.authMethod as string) || 'password';
+            config.jumpHost = {
+                host: (j.host as string).trim().replace(/[\r\n\0]/g, ''),
+                port: jumpPortInput,
+                username: (j.username as string) || '',
+                authMethod: jumpAuthMethod as ConnectionConfig['authMethod'],
+            };
+            if (jumpAuthMethod === 'key') {
+                config.jumpHost.privateKeyPath = (j.privateKeyPath as string) || undefined;
+                config.jumpHost.hasPassphrase = !!j.hasPassphrase;
+            }
+            if (jumpAuthMethod === 'agent') {
+                config.jumpHost.agent = (j.agent as string) || undefined;
             }
         }
 
@@ -593,7 +640,7 @@ export class ConnectionFormPanel {
             labelAllowSelfSigned: vscode.l10n.t('Allow self-signed TLS certificates'),
             hintAllowSelfSigned: vscode.l10n.t('Disable certificate verification. Use only for servers with self-signed certificates.'),
             labelFullSshAccess: vscode.l10n.t('Full SSH Access'),
-            hintFullSshAccess: vscode.l10n.t('Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Destructive commands remain blocked.'),
+            hintFullSshAccess: vscode.l10n.t('Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.'),
             labelUseProxy: vscode.l10n.t('Use Proxy'),
             labelProxyType: vscode.l10n.t('Proxy Type'),
             labelProxyHost: vscode.l10n.t('Proxy Host'),
@@ -636,6 +683,8 @@ export class ConnectionFormPanel {
             nameError: vscode.l10n.t('Connection name is required'),
             hostError: vscode.l10n.t('Host is required'),
             portError: vscode.l10n.t('Enter a valid port (1–65535)'),
+            proxyHostError: vscode.l10n.t('Proxy host and a valid proxy port are required.'),
+            jumpHostError: vscode.l10n.t('Jump host and a valid jump port are required.'),
 
             optSsh: 'SSH',
             optSftp: 'SFTP',
@@ -704,7 +753,7 @@ export class ConnectionFormPanel {
             labelAllowSelfSigned: escapeHtml(vscode.l10n.t('Allow self-signed TLS certificates')),
             hintAllowSelfSigned: escapeHtml(vscode.l10n.t('Disable certificate verification. Use only for servers with self-signed certificates.')),
             labelFullSshAccess: escapeHtml(vscode.l10n.t('Full SSH Access')),
-            hintFullSshAccess: escapeHtml(vscode.l10n.t('Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Destructive commands remain blocked.')),
+            hintFullSshAccess: escapeHtml(vscode.l10n.t('Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.')),
             labelUseProxy: escapeHtml(vscode.l10n.t('Use Proxy')),
             labelProxyType: escapeHtml(vscode.l10n.t('Proxy Type')),
             labelProxyHost: escapeHtml(vscode.l10n.t('Proxy Host')),
@@ -747,6 +796,8 @@ export class ConnectionFormPanel {
             nameError: escapeHtml(vscode.l10n.t('Connection name is required')),
             hostError: escapeHtml(vscode.l10n.t('Host is required')),
             portError: escapeHtml(vscode.l10n.t('Enter a valid port (1–65535)')),
+            proxyHostError: escapeHtml(vscode.l10n.t('Proxy host and a valid proxy port are required.')),
+            jumpHostError: escapeHtml(vscode.l10n.t('Jump host and a valid jump port are required.')),
 
             optPassword: escapeHtml(vscode.l10n.t('Password')),
             optKey: escapeHtml(vscode.l10n.t('Private Key')),
@@ -877,7 +928,7 @@ export class ConnectionFormPanel {
 
         <!-- Private Key -->
         <div id="keySection" class="hidden">
-            <div class="form-grid" style="gap: 12px 20px;">
+            <div class="form-grid key-grid">
                 <div class="form-group full-width">
                     <label id="labelPrivateKey" for="privateKeyPath">${s.labelPrivateKey}</label>
                     <div class="file-input-group">
@@ -915,7 +966,7 @@ export class ConnectionFormPanel {
 
         <div class="form-group">
             <label id="labelKeepalive" for="keepaliveInterval">${s.labelKeepalive}</label>
-            <input type="number" id="keepaliveInterval" value="10" min="0" max="3600">
+            <input type="number" id="keepaliveInterval" value="10" min="0" max="86400">
         </div>
 
         <!-- FTP-only: TLS -->
@@ -928,21 +979,21 @@ export class ConnectionFormPanel {
         <div id="allowSelfSignedSection" class="form-group checkbox-group hidden">
             <input type="checkbox" id="allowSelfSigned">
             <label id="labelAllowSelfSigned" for="allowSelfSigned">${s.labelAllowSelfSigned}</label>
-            <div class="hint" style="grid-column: 1 / -1; margin-top: 2px;" id="hintAllowSelfSigned">${s.hintAllowSelfSigned}</div>
+            <div class="hint hint-span" id="hintAllowSelfSigned">${s.hintAllowSelfSigned}</div>
         </div>
 
         <!-- SSH-only: Full SSH access for agent -->
         <div id="fullSshAccessSection" class="form-group checkbox-group full-width hidden">
             <input type="checkbox" id="fullSshAccess">
             <label id="labelFullSshAccess" for="fullSshAccess">${s.labelFullSshAccess}</label>
-            <div class="hint" style="grid-column: 1 / -1; margin-top: 2px;" id="hintFullSshAccess">${s.hintFullSshAccess}</div>
+            <div class="hint hint-span" id="hintFullSshAccess">${s.hintFullSshAccess}</div>
         </div>
 
         <!-- SSH-only: custom algorithms for legacy servers -->
         <div id="algorithmsSection" class="form-group checkbox-group full-width hidden">
             <input type="checkbox" id="useAlgorithms">
             <label id="labelUseAlgorithms" for="useAlgorithms">${s.labelUseAlgorithms}</label>
-            <div class="hint" style="grid-column: 1 / -1; margin-top: 2px;" id="hintUseAlgorithms">${s.hintUseAlgorithms}</div>
+            <div class="hint hint-span" id="hintUseAlgorithms">${s.hintUseAlgorithms}</div>
         </div>
 
         <div id="algorithmsFields" class="full-width hidden">
@@ -989,6 +1040,7 @@ export class ConnectionFormPanel {
                 <div class="form-group">
                     <label id="labelProxyHost" for="proxyHost">${s.labelProxyHost}</label>
                     <input type="text" id="proxyHost" placeholder="${s.phProxy}">
+                    <div class="validation-error" id="proxyHostError">${s.proxyHostError}</div>
                 </div>
 
                 <div class="form-group">
@@ -1012,7 +1064,7 @@ export class ConnectionFormPanel {
         <div id="jumpHostSection" class="form-group checkbox-group full-width hidden">
             <input type="checkbox" id="useJumpHost">
             <label id="labelUseJumpHost" for="useJumpHost">${s.labelUseJumpHost}</label>
-            <div class="hint" style="grid-column: 1 / -1; margin-top: 2px;" id="hintUseJumpHost">${s.hintUseJumpHost}</div>
+            <div class="hint hint-span" id="hintUseJumpHost">${s.hintUseJumpHost}</div>
         </div>
 
         <div id="jumpHostFields" class="full-width hidden">
@@ -1020,6 +1072,7 @@ export class ConnectionFormPanel {
                 <div class="form-group">
                     <label id="labelJumpHost" for="jumpHost">${s.labelJumpHost}</label>
                     <input type="text" id="jumpHost" placeholder="${s.phHost}">
+                    <div class="validation-error" id="jumpHostError">${s.jumpHostError}</div>
                 </div>
 
                 <div class="form-group">
@@ -1072,11 +1125,11 @@ export class ConnectionFormPanel {
         </div>
 
         <!-- Default file / directory permissions -->
-        <div class="full-width" style="margin-top: 4px;">
-            <h3 id="sectionPermissions" style="margin: 0 0 10px; font-size: 0.95em; font-weight: 600; color: var(--vscode-foreground);">${s.sectionPermissions}</h3>
+        <div class="full-width permissions-block">
+            <h3 id="sectionPermissions" class="permissions-heading">${s.sectionPermissions}</h3>
 
             <!-- New File Permissions -->
-            <div class="form-group full-width" style="margin-bottom: 14px;">
+            <div class="form-group full-width perm-group-spaced">
                 <label id="labelNewFileMode">${s.labelNewFileMode}</label>
                 <div class="hint" id="hintNewFileMode">${s.hintNewFileMode}</div>
                 <div class="permission-matrix" id="fileModeMatrix">

@@ -50,13 +50,13 @@
   "command.filterConnections.title": "Verbindungen suchen",
   "command.changePermissions.title": "Berechtigungen ändern",
 
-  "submenu.import.label": "Import",
 
   "config.cache.ttl.description": "Gültigkeitsdauer für zwischengespeicherte Verzeichniseinträge und Dateiattribute (in Sekunden)",
   "config.cache.maxSize.description": "Maximale Größe des Dateiinhalt-Caches (in MB)",
   "config.pool.idleTimeout.description": "Zeit in Minuten, bevor inaktive Verbindungen geschlossen werden",
   "config.pool.maxConnections.description": "Maximale Anzahl gleichzeitiger Verbindungen",
   "config.security.syncConnections.description": "(Beta) Bündelt Geheimnisse im verschlüsselten Speicher, damit Verbindungen (einschließlich Passwörter) geräteübergreifend über die VS Code Settings Sync synchronisiert werden. Erfordert ein aktiviertes Master-Passwort. Auf allen Geräten muss dasselbe Master-Passwort festgelegt sein. Hinweis: Diese Funktion funktioniert möglicherweise nicht in allen Szenarien zuverlässig und ist von einer aktiven und korrekt funktionierenden VS Code-Synchronisierung abhängig.",
+  "config.security.hostKeyVerification.description": "**Host-Schlüssel-Überprüfung** für SSH-Verbindungen, einschließlich Jump-Hosts. `tofu` (Standard): Vertrauen bei erster Verwendung – der Fingerabdruck des Host-Schlüssels des Servers wird bei der ersten Verbindung stillschweigend gespeichert. Legt ein bekannter Server später einen anderen Schlüssel vor, wird die Verbindung abgelehnt und eine Warnung bietet **Neuem Schlüssel vertrauen** an (nach einer Neuinstallation des Servers zu erwarten, andernfalls kann es auf einen Man-in-the-Middle-Angriff hindeuten). Fingerabdrücke werden nur auf diesem Rechner gespeichert; Loopback-Adressen (`localhost`, `127.x.x.x`, `::1`) werden nicht geprüft, außer bei Verbindungen über einen Proxy. `off`: Host-Schlüssel werden nicht überprüft (Verhalten vor Version 3.7).",
   "config.watch.pollInterval.description": "Abfrageintervall für Dateisystem-Watcher (in Sekunden)",
   "config.watch.largeDirThreshold.description": "Anzahl der Verzeichniseinträge, ab der der Watcher 4× seltener abfragt, um CPU- und Bandbreitennutzung bei großen Auflistungen zu reduzieren",
   "config.workspace.connectBehavior.description": "Was „Verbinden“ mit dem Serverordner macht, wenn das aktuelle Fenster kein Remote Bridge-Arbeitsbereich ist.",
@@ -65,6 +65,7 @@
   "config.search.maxResults.description": "Maximale Anzahl an Treffern, die eine serverseitige Suche (Remote-Dateien durchsuchen) anzeigt, bevor sie stoppt.",
   "config.files.temporaryWritePermission.description": "Wenn aktiviert, fügt die Erweiterung schreibgeschützten Remote-Dateien vor dem Speichern vorübergehend Schreibrechte hinzu und stellt danach die ursprünglichen Berechtigungen wieder her. Unterstützt bei SSH/SFTP und FTP/FTPS.",
 
+  "chat.participant.description": "Mit Remote-Servern arbeiten — Dateien lesen, suchen und Befehle ausführen (SSH/SFTP/FTP)",
   "chat.command.connect.description": "Mit einem entfernten Server nach Name verbinden",
   "chat.command.ls.description": "Dateien auf einem entfernten Server auflisten",
   "chat.command.status.description": "Verbindungsstatus anzeigen",

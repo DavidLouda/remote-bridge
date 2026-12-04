@@ -120,7 +120,8 @@ export class SearchResultsProvider implements vscode.TreeDataProvider<SearchNode
         const item = new vscode.TreeItem({ label: preview.text, highlights: preview.highlights });
         item.tooltip = `${match.line}: ${match.text.trim()}`;
         item.contextValue = 'remoteBridge.searchMatch';
-        const [start, end] = match.ranges[0] ?? [0, 0];
+        const offset = match.offset ?? 0;
+        const [start, end] = (match.ranges[0] ?? [0, 0]).map((value) => value + offset);
         item.command = {
             command: 'vscode.open',
             title: vscode.l10n.t('Open'),

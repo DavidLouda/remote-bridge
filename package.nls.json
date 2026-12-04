@@ -50,13 +50,13 @@
   "command.filterConnections.title": "Search Connections",
   "command.changePermissions.title": "Change Permissions",
 
-  "submenu.import.label": "Import",
 
   "config.cache.ttl.description": "Time-to-live for cached directory entries and file stats (in seconds)",
   "config.cache.maxSize.description": "Maximum size of the file content cache (in MB)",
   "config.pool.idleTimeout.description": "Time in minutes before idle connections are closed",
   "config.pool.maxConnections.description": "Maximum number of concurrent connections",
   "config.security.syncConnections.description": "(Beta) Bundle secrets into the encrypted store so that connections (including passwords) sync across devices via VS Code Settings Sync. Requires master password encryption to be enabled. The same master password must be set on all devices. Note: This feature may not work reliably in all scenarios and depends on VS Code Settings Sync being active and functioning correctly.",
+  "config.security.hostKeyVerification.description": "**Host key verification** for SSH connections, including jump hosts. `tofu` (default): trust on first use — the server's host key fingerprint is remembered silently on the first connection. If a known server later presents a different key, the connection is refused and a warning lets you **Trust New Key** (expected after a server reinstall; otherwise it may indicate a man-in-the-middle attack). Fingerprints are stored on this machine only; loopback addresses (`localhost`, `127.x.x.x`, `::1`) are not checked unless reached through a proxy. `off`: host keys are not verified (the behaviour before version 3.7).",
   "config.watch.pollInterval.description": "Polling interval for file system watchers (in seconds)",
   "config.watch.largeDirThreshold.description": "Directory entry count above which the watcher polls 4× less often to reduce CPU and bandwidth on huge listings",
   "config.workspace.connectBehavior.description": "What Connect does with the server's folder when the current window is not a Remote Bridge workspace.",

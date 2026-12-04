@@ -9,6 +9,8 @@ export interface ExecStreamOptions {
     stdin?: string;
     /** stderr is truncated to this many bytes (default 64 KiB). */
     maxStderrBytes?: number;
+    /** End stdin right after the command starts (like exec), so commands reading stdin get EOF immediately. */
+    closeStdin?: boolean;
 }
 
 export interface ExecStreamResult {
@@ -99,7 +101,7 @@ export interface RemoteAdapter extends vscode.Disposable {
     /** Get Unix file mode bits (e.g. 0o644). Returns undefined if not supported or file not found. */
     getUnixMode?(remotePath: string): Promise<number | undefined>;
 
-    /** Set Unix file mode bits. Silently no-ops if not supported by the protocol. */
+    /** Set Unix file mode bits. Silently no-ops if not supported by the protocol; throws if the server rejects it. */
     chmod?(remotePath: string, mode: number): Promise<void>;
 
     /**
@@ -137,13 +139,16 @@ const CONNECTION_LOST_MESSAGE_PATTERNS = [
     'fin packet',
     'not connected',
     'no response from server',
-    'channel open failure',
     'connection lost',
     'connection closed',
     'socket hang up',
     'connection reset by peer',
     'broken pipe',
     'sftp: server has disconnected',
+    // basic-ftp: control-socket timeout / server-side close / transmission error.
+    'timeout (control socket)',
+    'server closed connection unexpectedly',
+    'socket closed due to transmission error',
 ];
 
 const CONNECTION_LOST_ERROR_CODES = new Set([

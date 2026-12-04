@@ -5,6 +5,8 @@ import {
     secretKeyForPassword,
     secretKeyForPassphrase,
     secretKeyForProxyPassword,
+    secretKeyForJumpPassword,
+    secretKeyForJumpPassphrase,
 } from '../types/connection';
 
 export interface JsonExportData {
@@ -19,6 +21,8 @@ export interface ConnectionExportItem extends ConnectionConfig {
     password?: string;
     passphrase?: string;
     proxyPassword?: string;
+    jumpPassword?: string;
+    jumpPassphrase?: string;
 }
 
 export class JsonExporter {
@@ -46,6 +50,16 @@ export class JsonExporter {
                     const proxyPassword = await secrets.get(secretKeyForProxyPassword(conn.id));
                     if (proxyPassword) {
                         item.proxyPassword = proxyPassword;
+                    }
+                }
+                if (conn.jumpHost) {
+                    const jumpPassword = await secrets.get(secretKeyForJumpPassword(conn.id));
+                    if (jumpPassword) {
+                        item.jumpPassword = jumpPassword;
+                    }
+                    const jumpPassphrase = await secrets.get(secretKeyForJumpPassphrase(conn.id));
+                    if (jumpPassphrase) {
+                        item.jumpPassphrase = jumpPassphrase;
                     }
                 }
             }

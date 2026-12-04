@@ -14,6 +14,9 @@ interface PoolEntry {
     disconnectListener: vscode.Disposable;
 }
 
+/** How long a failed connect attempt is remembered and replayed to callers. */
+const CONNECT_FAILURE_COOLDOWN_MS = 15_000;
+
 /**
  * Manages a pool of remote connections with automatic reconnection,
  * idle timeout, and connection limit enforcement.
@@ -24,6 +27,10 @@ export class ConnectionPool implements vscode.Disposable {
     private readonly _pendingGenerations = new Map<string, number>();
     private readonly _autoConnectSuspended = new Set<string>();
     private readonly _connectGenerations = new Map<string, number>();
+    // Transient states (Connecting / Error) of connections that have no pool entry.
+    private readonly _transientStatus = new Map<string, ConnectionStatus>();
+    // Recent connect failures, so callers fail fast instead of re-dialling (and re-prompting) per operation.
+    private readonly _connectFailures = new Map<string, { at: number; error: unknown; fingerprint: string }>();
     private _idleTimer: ReturnType<typeof setInterval> | null = null;
     private _disposed = false;
 
@@ -51,7 +58,7 @@ export class ConnectionPool implements vscode.Disposable {
      * Get or create a connected adapter for the given connection config.
      * Uses a pending-connections map to prevent duplicate concurrent connections.
      */
-    async getAdapter(config: ConnectionConfig): Promise<RemoteAdapter> {
+    async getAdapter(config: ConnectionConfig, options?: { respectFailureCooldown?: boolean }): Promise<RemoteAdapter> {
         if (this._disposed) {
             throw new Error(vscode.l10n.t('Connection pool has been disposed'));
         }
@@ -64,6 +71,17 @@ export class ConnectionPool implements vscode.Disposable {
         if (existing && existing.adapter.isConnected()) {
             existing.lastActivity = Date.now();
             return existing.adapter;
+        }
+
+        // A connect attempt failed moments ago: fail fast with the same error
+        // instead of dialling (and prompting for credentials) again.
+        // Only implicit background callers opt in; explicit user actions always dial.
+        const failure = this._connectFailures.get(config.id);
+        if (failure) {
+            if (options?.respectFailureCooldown && Date.now() - failure.at < CONNECT_FAILURE_COOLDOWN_MS && failure.fingerprint === this._fingerprint(config)) {
+                throw failure.error;
+            }
+            this._connectFailures.delete(config.id);
         }
 
         // If a connection attempt is already in progress, wait for it
@@ -104,6 +122,16 @@ export class ConnectionPool implements vscode.Disposable {
 
     resumeAutoConnect(connectionId: string): void {
         this._autoConnectSuspended.delete(connectionId);
+        // An explicit (re)connect must never be answered from the failure cooldown.
+        this._connectFailures.delete(connectionId);
+    }
+
+    /**
+     * Forget all cached connect failures, so the next attempt dials again
+     * instead of answering from the cooldown (e.g. after a host key was trusted).
+     */
+    clearConnectFailures(): void {
+        this._connectFailures.clear();
     }
 
     isAutoConnectSuspended(connectionId: string): boolean {
@@ -126,7 +154,9 @@ export class ConnectionPool implements vscode.Disposable {
             .getConfiguration('remoteBridge.pool')
             .get<number>('maxConnections', 10);
 
-        if (this._pool.size >= maxConnections) {
+        // In-flight connects of other connections count towards the limit too;
+        // they are not in the pool until they have connected.
+        while (this._pool.size + this._countOtherPending(config.id) >= maxConnections && this._pool.size > 0) {
             await this._evictOldest();
         }
 
@@ -140,14 +170,22 @@ export class ConnectionPool implements vscode.Disposable {
         try {
             await adapter.connect();
         } catch (err) {
-            this._setStatus(config.id, ConnectionStatus.Error);
+            // A superseded attempt must not overwrite the state of a newer one.
+            if (this._getConnectGeneration(config.id) === generation) {
+                this._setStatus(config.id, ConnectionStatus.Error);
+                this._connectFailures.set(config.id, { at: Date.now(), error: err, fingerprint: this._fingerprint(config) });
+            }
             adapter.dispose();
             this._logPerf(config, `pool connect failed after ${Date.now() - start}ms: ${this._perf?.formatError(err) ?? String(err)}`);
             throw err;
         }
 
         if (this._autoConnectSuspended.has(config.id) || this._getConnectGeneration(config.id) !== generation) {
-            this._setStatus(config.id, ConnectionStatus.Disconnected);
+            // disconnect()/suspendAutoConnect() already published Disconnected;
+            // only do so here if nothing newer owns the connection id.
+            if (this._getConnectGeneration(config.id) === generation) {
+                this._setStatus(config.id, ConnectionStatus.Disconnected);
+            }
             await adapter.disconnect().catch(() => { /* ignore */ });
             adapter.dispose();
             this._logPerf(config, `pool connect discarded after ${Date.now() - start}ms`);
@@ -180,6 +218,7 @@ export class ConnectionPool implements vscode.Disposable {
      */
     async disconnect(connectionId: string): Promise<void> {
         this._invalidatePendingConnect(connectionId);
+        this._connectFailures.delete(connectionId);
         const entry = this._pool.get(connectionId);
         if (!entry) {
             this._setStatus(connectionId, ConnectionStatus.Disconnected);
@@ -187,10 +226,16 @@ export class ConnectionPool implements vscode.Disposable {
         }
 
         entry.disconnectListener.dispose();
-        await entry.adapter.disconnect();
-        entry.adapter.dispose();
-        this._pool.delete(connectionId);
-        this._setStatus(connectionId, ConnectionStatus.Disconnected);
+        try {
+            await entry.adapter.disconnect();
+        } finally {
+            // Always release the entry, even if the adapter failed to tear down cleanly.
+            entry.adapter.dispose();
+            if (this._pool.get(connectionId) === entry) {
+                this._pool.delete(connectionId);
+            }
+            this._setStatus(connectionId, ConnectionStatus.Disconnected);
+        }
     }
 
     /**
@@ -208,7 +253,9 @@ export class ConnectionPool implements vscode.Disposable {
      * Get the current status of a connection.
      */
     getStatus(connectionId: string): ConnectionStatus {
-        return this._pool.get(connectionId)?.status ?? ConnectionStatus.Disconnected;
+        return this._transientStatus.get(connectionId)
+            ?? this._pool.get(connectionId)?.status
+            ?? ConnectionStatus.Disconnected;
     }
 
     /**
@@ -221,11 +268,15 @@ export class ConnectionPool implements vscode.Disposable {
 
     /**
      * Get adapter if already connected (no auto-connect).
+     * Pass `{ touch: false }` for background work (watchers, decorations) so it
+     * does not count as user activity for idle timeout / LRU eviction.
      */
-    getConnectedAdapter(connectionId: string): RemoteAdapter | undefined {
+    getConnectedAdapter(connectionId: string, options?: { touch?: boolean }): RemoteAdapter | undefined {
         const entry = this._pool.get(connectionId);
         if (entry && entry.adapter.isConnected()) {
-            entry.lastActivity = Date.now();
+            if (options?.touch !== false) {
+                entry.lastActivity = Date.now();
+            }
             return entry.adapter;
         }
         return undefined;
@@ -242,6 +293,17 @@ export class ConnectionPool implements vscode.Disposable {
             }
         }
         return result;
+    }
+
+    /**
+     * Replace the stored config of a pooled connection without reconnecting
+     * (for edits that do not affect the live session, e.g. name / remotePath).
+     */
+    updateConfig(config: ConnectionConfig): void {
+        const entry = this._pool.get(config.id);
+        if (entry) {
+            entry.config = config;
+        }
     }
 
     /**
@@ -293,11 +355,36 @@ export class ConnectionPool implements vscode.Disposable {
 
     private _invalidatePendingConnect(connectionId: string): void {
         this._connectGenerations.set(connectionId, this._getConnectGeneration(connectionId) + 1);
+        // A superseded attempt no longer reports Connecting/Error for this id.
+        this._transientStatus.delete(connectionId);
         this._pending.delete(connectionId);
         this._pendingGenerations.delete(connectionId);
     }
 
+    private _fingerprint(config: ConnectionConfig): string {
+        try {
+            return JSON.stringify(config);
+        } catch {
+            return config.id;
+        }
+    }
+
+    private _countOtherPending(connectionId: string): number {
+        let count = 0;
+        for (const id of this._pending.keys()) {
+            if (id !== connectionId) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     private _setStatus(connectionId: string, status: ConnectionStatus): void {
+        if (status === ConnectionStatus.Connecting || status === ConnectionStatus.Error) {
+            this._transientStatus.set(connectionId, status);
+        } else {
+            this._transientStatus.delete(connectionId);
+        }
         const entry = this._pool.get(connectionId);
         if (entry) {
             entry.status = status;
@@ -359,6 +446,8 @@ export class ConnectionPool implements vscode.Disposable {
         this._pendingGenerations.clear();
         this._autoConnectSuspended.clear();
         this._connectGenerations.clear();
+        this._transientStatus.clear();
+        this._connectFailures.clear();
         this._onDidChangeStatus.dispose();
     }
 }

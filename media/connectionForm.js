@@ -23,6 +23,7 @@
     const secureCheckbox = /** @type {HTMLInputElement} */ (document.getElementById('secure'));
     const allowSelfSignedCheckbox = /** @type {HTMLInputElement} */ (document.getElementById('allowSelfSigned'));
     const fullSshAccessCheckbox = /** @type {HTMLInputElement} */ (document.getElementById('fullSshAccess'));
+    const hasPassphraseCheckbox = /** @type {HTMLInputElement} */ (document.getElementById('hasPassphrase'));
     const remotePathInput = /** @type {HTMLInputElement} */ (document.getElementById('remotePath'));
     const hintRemotePath = /** @type {HTMLElement} */ (document.getElementById('hintRemotePath'));
 
@@ -65,6 +66,14 @@
             portInput.value = String(DEFAULT_PORTS[protocol]);
         }
 
+        // Only a user-initiated protocol change touches the TLS checkbox; prefill and
+        // label updates must keep the stored value (ftp + secure = explicit FTPS).
+        if (protocol === 'ftps') {
+            secureCheckbox.checked = true;
+        } else if (protocol === 'ftp') {
+            secureCheckbox.checked = false;
+        }
+
         updateProtocolSections(protocol);
     });
 
@@ -75,12 +84,6 @@
 
         toggleVisibility(secureSection, isFtp);
         toggleVisibility(allowSelfSignedSection, isFtp);
-
-        if (protocol === 'ftps') {
-            secureCheckbox.checked = true;
-        } else if (protocol === 'ftp') {
-            secureCheckbox.checked = false;
-        }
 
         updateAuthMethodOptions(isSsh);
 
@@ -380,6 +383,26 @@
 
     // ─── Form data collection ───────────────────────────────────
 
+    /**
+     * Keep-alive seconds: 0 is valid (disabled); only an empty/invalid value falls back to 10.
+     * @param {string} value
+     * @returns {number}
+     */
+    function parseKeepalive(value) {
+        const n = parseInt(value, 10);
+        return Number.isNaN(n) ? 10 : n;
+    }
+
+    /**
+     * Valid TCP port typed into an input, or NaN.
+     * @param {string} value
+     * @returns {number}
+     */
+    function parsePort(value) {
+        const n = parseInt(value, 10);
+        return n >= 1 && n <= 65535 ? n : NaN;
+    }
+
     function collectFormData() {
         /** @type {Record<string, unknown>} */
         const data = {
@@ -390,17 +413,18 @@
             username: getVal('username'),
             authMethod: authMethodSelect.value,
             remotePath: getVal('remotePath') || '/',
-            keepaliveInterval: parseInt(getVal('keepaliveInterval'), 10) || 10,
+            keepaliveInterval: parseKeepalive(getVal('keepaliveInterval')),
             secure: secureCheckbox.checked,
             allowSelfSigned: allowSelfSignedCheckbox.checked,
             fullSshAccess: fullSshAccessCheckbox.checked,
             os: /** @type {HTMLSelectElement} */ (document.getElementById('os')).value,
 
             // Auth-specific
-            password: getVal('password') || undefined,
+            // Secrets of hidden sections are not sent (the extension clears them when editing)
+            password: authMethodSelect.value === 'password' ? (getVal('password') || undefined) : undefined,
             privateKeyPath: getVal('privateKeyPath') || undefined,
-            hasPassphrase: /** @type {HTMLInputElement} */ (document.getElementById('hasPassphrase')).checked,
-            passphrase: getVal('passphrase') || undefined,
+            hasPassphrase: hasPassphraseCheckbox.checked,
+            passphrase: (authMethodSelect.value === 'key' && hasPassphraseCheckbox.checked) ? (getVal('passphrase') || undefined) : undefined,
             agent: getVal('agent') || undefined,
 
             // Proxy
@@ -423,7 +447,7 @@
 
         if (useProxyCheckbox.checked) {
             const proxyHost = getVal('proxyHost');
-            const proxyPort = parseInt(getVal('proxyPort'), 10);
+            const proxyPort = parsePort(getVal('proxyPort'));
             if (proxyHost && proxyPort) {
                 data.proxy = {
                     type: /** @type {HTMLSelectElement} */ (document.getElementById('proxyType')).value,
@@ -480,7 +504,7 @@
         authMethodSelect.value = data.authMethod || 'password';
         setVal('remotePath', data.remotePath || '/');
         setVal('keepaliveInterval', String(data.keepaliveInterval ?? 10));
-        secureCheckbox.checked = !!data.secure;
+        secureCheckbox.checked = !!data.secure || data.protocol === 'ftps';
         allowSelfSignedCheckbox.checked = !!data.allowSelfSigned;
         fullSshAccessCheckbox.checked = !!data.fullSshAccess;
         /** @type {HTMLSelectElement} */ (document.getElementById('os')).value = data.os || 'linux';
@@ -557,6 +581,21 @@
         if (!port || port < 1 || port > 65535) {
             showError('port', 'portError');
             valid = false;
+        }
+
+        // A ticked proxy / jump host must be complete: an incomplete one would be
+        // dropped silently and the connection would go out directly.
+        if (useProxyCheckbox.checked
+            && (!getVal('proxyHost').trim() || Number.isNaN(parsePort(getVal('proxyPort'))))) {
+            showError('proxyHost', 'proxyHostError');
+            valid = false;
+        }
+        if (useJumpHostCheckbox.checked) {
+            const jumpPortRaw = getVal('jumpPort').trim();
+            if (!getVal('jumpHost').trim() || (jumpPortRaw !== '' && Number.isNaN(parsePort(jumpPortRaw)))) {
+                showError('jumpHost', 'jumpHostError');
+                valid = false;
+            }
         }
 
         return valid;

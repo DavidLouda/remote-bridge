@@ -24,6 +24,8 @@ export function esc(path: string, os: RemoteOS = 'linux'): string {
         throw new Error(`Path contains invalid control characters: ${JSON.stringify(path)}`);
     }
     if (os === 'windows') {
+        // SFTP drive form '/C:/dir' -> 'C:/dir' (PowerShell cannot resolve the leading slash)
+        path = path.replace(/^\/([A-Za-z]:)(?=\/|$)/, '$1');
         return `'${escapePowerShellQuotes(path)}'`;
     }
     return `'${path.replace(/'/g, "'\\''")}'`;
@@ -50,6 +52,122 @@ function ensureInt(value: number, name: string, max: number = 10_000_000): numbe
         throw new Error(`Invalid ${name}: must be an integer between 1 and ${max}, got ${value}`);
     }
     return value;
+}
+
+/**
+ * Make a (possibly relative) path safe to use as a command argument: a
+ * relative path that starts with '-' would otherwise be parsed as an option
+ * by find / grep / sed / tail. Absolute paths are returned unchanged.
+ */
+function argPath(path: string, os: RemoteOS = 'linux'): string {
+    if (os === 'windows' || path.startsWith('/')) {
+        return path;
+    }
+    return path.startsWith('./') ? path : `./${path}`;
+}
+
+/** Shell fragment that counts lines (also counts a last line without trailing newline). */
+function lineCountExpr(p: string): string {
+    return `$(awk 'END{print NR}' < ${p})`;
+}
+
+/** Fragment that fails with a clear message when the search root is missing/unreadable. */
+function rootCheck(p: string): string {
+    return `[ -r ${p} ]`;
+}
+
+const ROOT_MISSING_FALLBACK = (p: string): string =>
+    `(printf 'Path not found or not readable: %s\\n' ${p} >&2; exit 2)`;
+
+// ─── Tool output limits ─────────────────────────────────────────────
+
+export const MAX_TOOL_OUTPUT_CHARS = 100_000;
+export const MAX_TOOL_LINE_CHARS = 2_000;
+
+/**
+ * Cap text returned to the language model: over-long lines (minified JS/CSS,
+ * JSON blobs) are cut and the whole text is limited to a character budget,
+ * with a notice so the model can narrow its request.
+ */
+export function capToolOutput(text: string): string {
+    const notes: string[] = [];
+    let linesCut = false;
+    let out = text.split('\n').map((line) => {
+        if (line.length > MAX_TOOL_LINE_CHARS) {
+            linesCut = true;
+            return `${line.slice(0, MAX_TOOL_LINE_CHARS)} ... [line truncated, ${line.length} chars total]`;
+        }
+        return line;
+    }).join('\n');
+    if (linesCut) {
+        notes.push(`lines longer than ${MAX_TOOL_LINE_CHARS} characters were cut`);
+    }
+    if (out.length > MAX_TOOL_OUTPUT_CHARS) {
+        out = out.slice(0, MAX_TOOL_OUTPUT_CHARS);
+        notes.push(`output limited to ${MAX_TOOL_OUTPUT_CHARS} characters`);
+    }
+    return notes.length > 0
+        ? `${out}\n\n[Output truncated: ${notes.join('; ')}. Narrow the request (smaller line range, more specific search).]`
+        : out;
+}
+
+// ─── Safe client-side regex (FTP fallbacks) ─────────────────────────
+
+/** Longest line that is ever tested against a client-side regex. */
+export const MAX_REGEX_LINE_CHARS = 10_000;
+
+function escapeRegex(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Heuristic detector for patterns that can backtrack catastrophically:
+ * a group that contains a quantifier or alternation and is itself quantified
+ * (`(a+)+`, `(a|aa)*`), or any backreference.
+ */
+function isRiskyRegex(p: string): boolean {
+    const stack: boolean[] = [];
+    let inClass = false;
+    const unboundedBrace = (i: number): boolean => /^\{\d*,\d*\}/.test(p.slice(i));
+    for (let i = 0; i < p.length; i++) {
+        const c = p[i];
+        if (c === '\\') {
+            if (/[1-9k]/.test(p[i + 1] ?? '')) { return true; }
+            i++;
+            continue;
+        }
+        if (inClass) { if (c === ']') { inClass = false; } continue; }
+        if (c === '[') { inClass = true; continue; }
+        if (c === '(') { stack.push(false); continue; }
+        if (c === '|' || c === '+' || c === '*' || (c === '{' && unboundedBrace(i))) {
+            if (stack.length > 0) { stack[stack.length - 1] = true; }
+            continue;
+        }
+        if (c === ')') {
+            const inner = stack.pop() ?? false;
+            const next = p[i + 1];
+            if (inner && (next === '+' || next === '*' || (next === '{' && unboundedBrace(i + 1)))) {
+                return true;
+            }
+            if (inner && stack.length > 0) { stack[stack.length - 1] = true; }
+        }
+    }
+    return false;
+}
+
+/**
+ * Build a RegExp from an LLM-supplied pattern. Patterns that are very long or
+ * could backtrack catastrophically are downgraded to a literal substring
+ * match (RegExp.test is synchronous and cannot be interrupted). Returns null
+ * when the pattern is not a valid regex at all.
+ */
+export function buildSafeRegex(pattern: string, flags: string): RegExp | null {
+    const literal = pattern.length > 200 || isRiskyRegex(pattern);
+    try {
+        return new RegExp(literal ? escapeRegex(pattern) : pattern, flags);
+    } catch {
+        return null;
+    }
 }
 
 // ─── current directory detection ───────────────────────────────────
@@ -83,18 +201,16 @@ export function readPartial(
     if (endArg !== '$') {
         ensureInt(Number(endArg), 'endLine');
     }
-    const p = esc(path, os);
+    const p = esc(argPath(path, os), os);
     if (os === 'windows') {
-        // PowerShell: zero-indexed arrays
-        const start0 = startLine - 1;
-        if (endArg === '$') {
-            return `$lines = Get-Content -LiteralPath ${p}; $lines.Count; $lines[${start0}..($lines.Count-1)] -join "\`n"`;
-        }
-        const end0 = Number(endArg) - 1;
-        return `$lines = Get-Content -LiteralPath ${p}; $lines.Count; $lines[${start0}..${end0}] -join "\`n"`;
+        // @() keeps single-line / empty files as arrays; Select-Object clamps
+        // out-of-range ranges instead of indexing past the end.
+        const skip = startLine - 1;
+        const first = endArg === '$' ? '' : ` -First ${Number(endArg) - startLine + 1}`;
+        return `$lines = @(Get-Content -LiteralPath ${p}); $lines.Count; $lines | Select-Object -Skip ${skip}${first}`;
     }
     // Linux & macOS share the same commands
-    return `_t=$(wc -l < ${p}) && echo "$_t" && sed -n '${startLine},${endArg}p' ${p}`;
+    return `_t=${lineCountExpr(p)} && echo "$_t" && sed -n '${startLine},${endArg}p' ${p}`;
 }
 
 // ─── Write helpers (insert / replace / delete lines) ────────────────
@@ -206,7 +322,7 @@ export function grepSearch(
     const escapedPattern = os === 'windows'
         ? escapePowerShellQuotes(pattern)
         : pattern.replace(/'/g, "'\\''");
-    const p = esc(path, os);
+    const p = esc(argPath(path, os), os);
 
     if (os === 'windows') {
         // PowerShell Select-String
@@ -241,8 +357,10 @@ export function grepSearch(
     if (excludePattern) {
         cmd += ` --exclude-dir='${excludePattern.replace(/'/g, "'\\''")}'`;
     }
-    cmd += ` '${escapedPattern}' ${p} | head -n ${maxResults}`;
-    return cmd;
+    // -e / -- so a pattern or path starting with '-' is never parsed as an option
+    cmd += ` -e '${escapedPattern}' -- ${p} | head -n ${maxResults}`;
+    // head's exit code hides grep failures, so check the root explicitly
+    return `${rootCheck(p)} && ${cmd} || ${ROOT_MISSING_FALLBACK(p)}`;
 }
 
 // ─── grep in single file (readFile search mode) ─────────────────────
@@ -259,18 +377,19 @@ export function grepInFile(
     const escapedPattern = os === 'windows'
         ? escapePowerShellQuotes(pattern)
         : pattern.replace(/'/g, "'\\''");
-    const p = esc(path, os);
+    const p = esc(argPath(path, os), os);
 
     if (os === 'windows') {
         const ctxFlag = contextLines > 0 ? `-Context ${contextLines},${contextLines} ` : '';
-        return `$lines = Get-Content -LiteralPath ${p}; $lines.Count; Select-String -InputObject ($lines -join "\n") ${ctxFlag}-Pattern '${escapedPattern}' -AllMatches | Select-Object -First ${maxResults} | ForEach-Object { $_.ToString() }`;
+        // Line count first, then per-line matches ("path:line:text"); exit 1 when nothing matches.
+        return `$ErrorActionPreference = 'Stop'; @(Get-Content -LiteralPath ${p}).Count; $m = @(Select-String -LiteralPath ${p} ${ctxFlag}-Pattern '${escapedPattern}' | Select-Object -First ${maxResults}); if ($m.Count -eq 0) { exit 1 }; $m | ForEach-Object { $_.ToString() }`;
     }
     // Linux & macOS: line count + grep with context
-    let cmd = `_t=$(wc -l < ${p}) && echo "$_t" && grep -n -E -I --color=never`;
+    let cmd = `_t=${lineCountExpr(p)} && echo "$_t" && grep -n -E -I --color=never`;
     if (contextLines > 0) {
         cmd += ` -C ${contextLines}`;
     }
-    cmd += ` -m ${maxResults} '${escapedPattern}' ${p}`;
+    cmd += ` -m ${maxResults} -e '${escapedPattern}' -- ${p}`;
     return cmd;
 }
 
@@ -282,11 +401,11 @@ export function tailRead(
     os: RemoteOS = 'linux'
 ): string {
     ensureInt(lines, 'tail lines', 1_000_000);
-    const p = esc(path, os);
+    const p = esc(argPath(path, os), os);
     if (os === 'windows') {
-        return `$lines = Get-Content -LiteralPath ${p}; $lines.Count; $lines | Select-Object -Last ${lines}`;
+        return `$lines = @(Get-Content -LiteralPath ${p}); $lines.Count; $lines | Select-Object -Last ${lines}`;
     }
-    return `_t=$(wc -l < ${p}) && echo "$_t" && tail -n ${lines} ${p}`;
+    return `_t=${lineCountExpr(p)} && echo "$_t" && tail -n ${lines} ${p}`;
 }
 
 // ─── append (writeFile append mode) ─────────────────────────────────
@@ -363,7 +482,8 @@ export function findCmd(
     excludePattern?: string
 ): string {
     limit = Math.max(1, limit);
-    const p = esc(path, os);
+    const startPath = argPath(path, os);
+    const p = esc(startPath, os);
     if (os === 'windows') {
         const pat = escapePowerShellQuotes(namePattern);
         let cmd = `Get-ChildItem -LiteralPath ${p} -Recurse -Depth 10 -Filter '${pat}' -ErrorAction SilentlyContinue`;
@@ -376,16 +496,24 @@ export function findCmd(
         return cmd;
     }
     const escapedPattern = namePattern.replace(/'/g, "'\\''");
-    let pruneList = '\\( -name .git -o -name node_modules -o -name .svn -o -name __pycache__ -o -name .DS_Store \\) -prune';
+    // Never prune the search root itself (e.g. path '/app/node_modules'): `-path` is a
+    // glob, so glob characters in the root are escaped.
+    const rootGlob = startPath.replace(/[\\*?[]/g, '\\$&').replace(/'/g, "'\\''");
+    let pruneNames = '-name .git -o -name node_modules -o -name .svn -o -name __pycache__ -o -name .DS_Store';
     if (excludePattern) {
         const escapedExclude = excludePattern.replace(/'/g, "'\\''");
-        pruneList += ` -o -path '${escapedExclude}' -prune`;
+        // Bare names ('node_modules', '2026') match the entry name; patterns with '/' match the path
+        pruneNames += excludePattern.includes('/')
+            ? ` -o -path '${escapedExclude}'`
+            : ` -o -name '${escapedExclude}'`;
     }
+    const pruneList = `\\( ! -path '${rootGlob}' \\( ${pruneNames} \\) \\) -prune`;
     let typeFilter = '';
     if (type === 'file') {
         typeFilter = ' -type f';
     } else if (type === 'directory') {
         typeFilter = ' -type d';
     }
-    return `find ${p} -maxdepth 10 ${pruneList} -o${typeFilter} -name '${escapedPattern}' -print 2>/dev/null | head -n ${limit}`;
+    // find errors stay hidden (unreadable subdirectories), but a missing/unreadable root is reported
+    return `${rootCheck(p)} && find ${p} -maxdepth 10 ${pruneList} -o${typeFilter} -name '${escapedPattern}' -print 2>/dev/null | head -n ${limit} || ${ROOT_MISSING_FALLBACK(p)}`;
 }

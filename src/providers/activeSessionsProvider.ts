@@ -37,11 +37,12 @@ export class ActiveSessionsProvider implements vscode.TreeDataProvider<SessionNo
         );
         item.description = `${config.protocol.toUpperCase()} · ${config.host}${idle ? ` · ${idle}` : ''}`;
         item.tooltip = new vscode.MarkdownString(
-            `**${config.name}**\n\n` +
-            `$(globe) ${config.host}:${config.port}\n\n` +
+            `**${_escapeMarkdown(config.name)}**\n\n` +
+            `$(globe) \`${config.host.replace(/`/g, "'")}:${config.port}\`\n\n` +
             `$(plug) ${config.protocol.toUpperCase()}\n\n` +
             `$(clock) ${idle || vscode.l10n.t('just now')}`
         );
+        item.tooltip.supportThemeIcons = true;
         item.iconPath = _statusIcon(status);
         item.contextValue = 'activeSession';
 
@@ -59,6 +60,11 @@ export class ActiveSessionsProvider implements vscode.TreeDataProvider<SessionNo
         this._statusListener.dispose();
         this._onDidChangeTreeData.dispose();
     }
+}
+
+/** Escape Markdown so values from imported configs cannot inject markup or links. */
+function _escapeMarkdown(text: string): string {
+    return text ? text.replace(/[\\`*_{}\[\]()#+\-!<>|]/g, '\\$&') : '';
 }
 
 function _statusIcon(status: ConnectionStatus): vscode.ThemeIcon {

@@ -1,9 +1,17 @@
 import * as vscode from 'vscode';
 import { Client as FTPClient, FileInfo, FileType as FTPFileType } from 'basic-ftp';
-import { connectForPassiveTransfer, enterPassiveModeIPv6, parsePasvResponse } from 'basic-ftp/dist/transfer';
-import { ipIsPrivateV4Address } from 'basic-ftp/dist/netUtils';
+import {
+    connectForPassiveTransfer,
+    enterPassiveModeIPv4_forceControlHostIP,
+    enterPassiveModeIPv6,
+    parseEpsvResponse,
+    parsePasvResponse,
+} from 'basic-ftp/dist/transfer';
+import { upgradeSocket } from 'basic-ftp/dist/netUtils';
 import type { FTPContext, FTPResponse } from 'basic-ftp/dist/FtpContext';
 import { Writable, Readable } from 'stream';
+import type { Socket } from 'net';
+import { TLSSocket, connect as tlsConnect } from 'tls';
 import {
     RemoteAdapter,
     RemoteOperationOptions,
@@ -35,6 +43,18 @@ interface QueuedOperation {
 }
 
 type TransferStrategy = (ftp: FTPContext) => Promise<FTPResponse>;
+
+/** FTP control characters (CR/LF in particular) must never reach the control channel. */
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+/** Port that conventionally serves implicit-TLS FTPS. */
+const IMPLICIT_FTPS_PORT = 990;
+
+/**
+ * readFileRange: once this many bytes beyond the requested range have been
+ * received, the remainder of the transfer is aborted instead of drained.
+ */
+const RANGE_ABORT_EXCESS_BYTES = 1024 * 1024;
 
 const LOW_PRIORITY_PROBE_BASENAMES = new Set([
     'pom.xml',
@@ -80,6 +100,7 @@ export class FtpAdapter implements RemoteAdapter {
     private _keepalivePending = false;
     private _lastActivityAt = 0;
     private _preferredTransferStrategy: TransferStrategy | null = null;
+    private _proxyPassword: string | undefined;
 
     private readonly _onDidDisconnect = new vscode.EventEmitter<void>();
     readonly onDidDisconnect = this._onDidDisconnect.event;
@@ -94,8 +115,8 @@ export class FtpAdapter implements RemoteAdapter {
         }
 
         const strategies: Array<{ name: string; run: TransferStrategy }> = [
-            { name: 'EPSV', run: enterPassiveModeIPv6 },
-            { name: 'PASV', run: (context) => this._enterPassiveModeNatSafe(context) },
+            { name: 'EPSV', run: (context) => this._enterExtendedPassiveMode(context) },
+            { name: 'PASV', run: (context) => this._enterPassiveMode(context) },
         ];
 
         let lastError: unknown;
@@ -145,29 +166,60 @@ export class FtpAdapter implements RemoteAdapter {
         try {
             const password = await this._getPassword();
 
-            const isSecure = this._config.secure || this._config.protocol === 'ftps';
+            const isSecure = !!(this._config.secure || this._config.protocol === 'ftps');
+            // basic-ftp distinguishes explicit (AUTH TLS) from implicit TLS. Port 990
+            // is the implicit-TLS port; everything else uses explicit TLS.
+            const implicitTls = isSecure && this._config.port === IMPLICIT_FTPS_PORT;
+            const secureOptions = { rejectUnauthorized: !this._config.allowSelfSigned };
+            // An empty username means anonymous login (basic-ftp only defaults when undefined).
+            const user = this._config.username || 'anonymous';
+            const pass = password || (this._config.username ? '' : 'anonymous@');
 
-            // If a proxy is configured, pre-connect through the tunnel and hand
-            // basic-ftp the already-connected socket instead of letting it dial directly.
             if (this._config.proxy) {
-                const proxyPassword = await this._getProxyPassword();
+                // Pre-connect through the tunnel and drive the FTP handshake manually:
+                // client.access() would reset the context and dial the server directly,
+                // silently bypassing the proxy. Data connections are tunnelled as well
+                // (see _openPassiveDataSocket).
+                this._proxyPassword = await this._getProxyPassword();
                 const sock = await createProxySocket(
                     this._config.proxy,
-                    proxyPassword,
+                    this._proxyPassword,
                     this._config.host,
                     this._config.port
                 );
-                client.ftp.socket = sock as any;
+                const tlsOptions = { ...secureOptions, host: this._config.host };
+                let controlSocket: Socket = sock;
+                try {
+                    if (implicitTls) {
+                        controlSocket = await upgradeSocket(sock, tlsOptions);
+                    }
+                } catch (tlsErr) {
+                    sock.destroy();
+                    throw tlsErr;
+                }
+                client.ftp.socket = controlSocket;
+                if (implicitTls) {
+                    client.ftp.tlsOptions = tlsOptions;
+                }
+                await (client as unknown as { _handleConnectResponse(): Promise<FTPResponse> })._handleConnectResponse();
+                if (isSecure && !implicitTls) {
+                    await client.useTLS(tlsOptions);
+                }
+                await client.sendIgnoringError('OPTS UTF8 ON');
+                await client.login(user, pass);
+                await client.useDefaultSettings();
+            } else {
+                await client.access({
+                    host: this._config.host,
+                    port: this._config.port,
+                    user,
+                    password: pass,
+                    secure: isSecure ? (implicitTls ? 'implicit' : true) : false,
+                    // Include the host: basic-ftp only fills it in for explicit TLS, so with
+                    // implicit TLS the data connections would verify the cert against 'localhost'.
+                    ...(isSecure ? { secureOptions: { ...secureOptions, host: this._config.host } } : {}),
+                });
             }
-
-            await client.access({
-                host: this._config.host,
-                port: this._config.port,
-                user: this._config.username,
-                password: password || '',
-                secure: isSecure,
-                ...(isSecure ? { secureOptions: { rejectUnauthorized: !this._config.allowSelfSigned } } : {}),
-            });
 
             this._client = client;
             this._connected = true;
@@ -177,19 +229,10 @@ export class FtpAdapter implements RemoteAdapter {
 
             // Monitor connection state on the CONNECTED socket
             const socket = client.ftp.socket;
-            socket.on('close', () => {
-                const wasConnected = this._connected;
-                this._connected = false;
-                this._stopKeepalive();
-                if (wasConnected) {
-                    this._onDidDisconnect.fire();
-                }
-            });
-
-            socket.on('error', () => {
-                this._connected = false;
-                this._stopKeepalive();
-            });
+            // Both handlers go through _handleConnectionLost(), which is idempotent,
+            // so the pool is notified exactly once per lost connection.
+            socket.on('close', () => this._handleConnectionLost());
+            socket.on('error', () => this._handleConnectionLost());
         } catch (err) {
             this._stopKeepalive();
             this._logPerf(`connect failed after ${Date.now() - start}ms: ${this._perf?.formatError(err) ?? String(err)}`);
@@ -481,7 +524,17 @@ export class FtpAdapter implements RemoteAdapter {
         return LOW_PRIORITY_PROBE_BASENAMES.has(baseName);
     }
 
+    /** Reject control characters (CR/LF would inject extra commands on the control channel). */
+    private _assertSafePath(...paths: string[]): void {
+        for (const p of paths) {
+            if (CONTROL_CHARS.test(p)) {
+                throw new Error(vscode.l10n.t('Invalid remote path: control characters are not allowed'));
+            }
+        }
+    }
+
     async stat(remotePath: string, options?: RemoteOperationOptions): Promise<RemoteFileStat> {
+        this._assertSafePath(remotePath);
         if (remotePath === '/' || remotePath === '') {
             return {
                 type: vscode.FileType.Directory,
@@ -495,27 +548,41 @@ export class FtpAdapter implements RemoteAdapter {
     }
 
     async readDirectory(remotePath: string, options?: RemoteOperationOptions): Promise<RemoteFileInfo[]> {
+        this._assertSafePath(remotePath);
         return this._enqueue(`readDirectory ${remotePath}`, async (client) => {
             let list: FileInfo[];
             try {
                 list = await client.list(remotePath);
             } catch (err) {
                 throw this._mapFtpFsError(err, remotePath);
+            } finally {
+                try {
+                    await client.cd('/');
+                } catch {
+                    // Ignore CWD reset error
+                }
             }
 
-            return list
-                .filter((item) => item.name !== '.' && item.name !== '..')
-                .map((item) => ({
+            const result: RemoteFileInfo[] = [];
+            for (const item of list) {
+                if (item.name === '.' || item.name === '..') {
+                    continue;
+                }
+                result.push({
                     name: item.name,
-                    type: this._mapFtpFileType(item),
+                    type: await this._resolveListedType(client, remotePath, item),
                     size: item.size,
                     mtime: item.modifiedAt ? item.modifiedAt.getTime() : 0,
                     ctime: 0,
-                }));
+                    mode: item.permissions ? (item.permissions.user << 6) | (item.permissions.group << 3) | item.permissions.world : undefined,
+                });
+            }
+            return result;
         }, options);
     }
 
     async readFile(remotePath: string, options?: RemoteOperationOptions): Promise<Uint8Array> {
+        this._assertSafePath(remotePath);
         return this._enqueue(`readFile ${remotePath}`, async (client) => {
             const chunks: Buffer[] = [];
 
@@ -538,22 +605,30 @@ export class FtpAdapter implements RemoteAdapter {
     }
 
     async readFileRange(remotePath: string, start: number, end: number, options?: RemoteOperationOptions): Promise<Uint8Array> {
+        this._assertSafePath(remotePath);
         return this._enqueue(`readFileRange ${remotePath}`, async (client) => {
             const chunks: Buffer[] = [];
             let bytesReceived = 0;
+            let aborted = false;
             const bytesToRead = end - start + 1;
 
             const writable = new Writable({
                 write(chunk, _encoding, callback) {
                     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    const before = bytesReceived;
                     bytesReceived += buf.length;
 
-                    if (bytesReceived <= bytesToRead) {
-                        chunks.push(buf);
-                    } else {
-                        // Trim last chunk
-                        const excess = bytesReceived - bytesToRead;
-                        chunks.push(buf.subarray(0, buf.length - excess));
+                    // Keep only the bytes inside the requested range; drop the rest.
+                    if (before < bytesToRead) {
+                        chunks.push(bytesReceived <= bytesToRead ? buf : buf.subarray(0, bytesToRead - before));
+                    }
+
+                    if (!aborted && bytesReceived - bytesToRead > RANGE_ABORT_EXCESS_BYTES) {
+                        // FTP has no ranged RETR end: stop a (potentially huge) transfer
+                        // instead of buffering/streaming the whole remainder of the file.
+                        aborted = true;
+                        callback(new Error('readFileRange: enough data received, aborting transfer'));
+                        return;
                     }
                     callback();
                 },
@@ -562,9 +637,14 @@ export class FtpAdapter implements RemoteAdapter {
             try {
                 await client.downloadTo(writable, remotePath, start);
             } catch (err) {
-                // Download may be interrupted when we have enough bytes
-                // Only ignore the error if we actually received sufficient data
-                if (bytesReceived < bytesToRead) {
+                if (aborted) {
+                    // The server still owes us a transfer-complete reply on the control
+                    // channel; drop the connection so it cannot be mistaken for the reply
+                    // to the next command. The pool reconnects on the next access.
+                    client.close();
+                    this._handleConnectionLost();
+                } else if (bytesReceived < bytesToRead) {
+                    // Only ignore the error if we actually received sufficient data
                     throw this._mapFtpFsError(err, remotePath);
                 }
             }
@@ -580,9 +660,11 @@ export class FtpAdapter implements RemoteAdapter {
         content: Uint8Array,
         options: { create: boolean; overwrite: boolean }
     ): Promise<void> {
+        this._assertSafePath(remotePath);
         return this._enqueue(`writeFile ${remotePath}`, async (client) => {
+            let exists: boolean | undefined;
             if (!options.overwrite || !options.create) {
-                const exists = await this._existsRaw(client, remotePath);
+                exists = await this._existsRaw(client, remotePath);
                 if (exists && !options.overwrite) {
                     throw vscode.FileSystemError.FileExists(remotePath);
                 }
@@ -596,6 +678,23 @@ export class FtpAdapter implements RemoteAdapter {
             // via SITE CHMOD after the upload if the server supports it.
             const originalMode = await this._getUnixModeRaw(client, remotePath);
 
+            // The configured default mode applies to NEW files only. An unknown mode
+            // (DOS-style listing, failed listing) does not mean the file is new.
+            let applyNewFileMode = false;
+            if (originalMode === undefined && this._config.newFileMode !== undefined) {
+                if (exists === undefined) {
+                    try {
+                        exists = await this._existsRaw(client, remotePath);
+                    } catch (existsErr) {
+                        if (looksLikeConnectionLost(existsErr)) {
+                            throw existsErr;
+                        }
+                        // Unknown: be conservative and leave the permissions alone.
+                    }
+                }
+                applyNewFileMode = exists === false;
+            }
+
             // Temporary write permission: if the file is read-only and the setting
             // is enabled, temporarily add the owner-write bit before uploading, then
             // restore the original mode in a finally block.
@@ -604,11 +703,13 @@ export class FtpAdapter implements RemoteAdapter {
                 (originalMode & 0o200) === 0 &&
                 vscode.workspace.getConfiguration('remoteBridge.files').get<boolean>('temporaryWritePermission', false);
 
+            let temporaryChmodApplied = false;
             if (needsTemporaryWrite) {
                 const tmpModeStr = (originalMode! | 0o200).toString(8).padStart(3, '0');
                 // Use send() so that an unsupported SITE CHMOD produces a clear error.
                 try {
                     await client.send(`SITE CHMOD ${tmpModeStr} ${remotePath}`);
+                    temporaryChmodApplied = true;
                 } catch {
                     throw new Error(
                         vscode.l10n.t(
@@ -619,35 +720,40 @@ export class FtpAdapter implements RemoteAdapter {
                 }
             }
 
-            // Auto-create parent directories (FTP doesn't do this implicitly).
-            // basic-ftp's ensureDir() walks the tree by changing CWD; if any step
-            // fails we MUST reset CWD back to root, otherwise the next queued op
-            // inherits an unpredictable working directory and breaks relative paths.
-            const parentDir = remotePath.substring(0, remotePath.lastIndexOf('/')) || '/';
-            if (parentDir !== '/') {
-                try {
-                    await client.ensureDir(parentDir);
-                } finally {
+            let uploadStarted = false;
+            try {
+                // Auto-create parent directories (FTP doesn't do this implicitly).
+                // basic-ftp's ensureDir() walks the tree by changing CWD; if any step
+                // fails we MUST reset CWD back to root, otherwise the next queued op
+                // inherits an unpredictable working directory and breaks relative paths.
+                const parentDir = remotePath.substring(0, remotePath.lastIndexOf('/')) || '/';
+                if (parentDir !== '/') {
                     try {
-                        await client.cd('/');
-                    } catch (cdErr) {
-                        this._logPerf(`writeFile ${remotePath} -> failed to reset CWD to /: ${this._perf?.formatError(cdErr) ?? String(cdErr)}`);
+                        await client.ensureDir(parentDir);
+                    } finally {
+                        try {
+                            await client.cd('/');
+                        } catch (cdErr) {
+                            this._logPerf(`writeFile ${remotePath} -> failed to reset CWD to /: ${this._perf?.formatError(cdErr) ?? String(cdErr)}`);
+                        }
                     }
                 }
-            }
 
-            try {
+                uploadStarted = true;
                 const readable = Readable.from(Buffer.from(content));
                 await client.uploadFrom(readable, remotePath);
                 this._tracker?.recordUpload(content.length);
             } finally {
-                // Always restore the original mode (best-effort).
+                // Restore the original mode (best-effort), also when a step after the
+                // temporary chmod failed, so a read-only file is never left writable.
                 if (originalMode !== undefined) {
-                    const modeStr = originalMode.toString(8).padStart(3, '0');
-                    await client.sendIgnoringError(`SITE CHMOD ${modeStr} ${remotePath}`);
-                } else if (this._config.newFileMode !== undefined) {
+                    if (temporaryChmodApplied || uploadStarted) {
+                        const modeStr = originalMode.toString(8).padStart(3, '0');
+                        await client.sendIgnoringError(`SITE CHMOD ${modeStr} ${remotePath}`);
+                    }
+                } else if (applyNewFileMode && uploadStarted) {
                     // New file: apply the configured default permissions.
-                    const modeStr = this._config.newFileMode.toString(8).padStart(3, '0');
+                    const modeStr = this._config.newFileMode!.toString(8).padStart(3, '0');
                     await client.sendIgnoringError(`SITE CHMOD ${modeStr} ${remotePath}`);
                 }
             }
@@ -655,6 +761,7 @@ export class FtpAdapter implements RemoteAdapter {
     }
 
     async delete(remotePath: string, options: { recursive: boolean }): Promise<void> {
+        this._assertSafePath(remotePath);
         return this._enqueue(`delete ${remotePath}`, async (client) => {
             const listedStat = await this._tryStatFromParentListingRaw(client, remotePath);
             const stats = listedStat ?? await this._statRaw(client, remotePath);
@@ -679,6 +786,7 @@ export class FtpAdapter implements RemoteAdapter {
     }
 
     async rename(oldPath: string, newPath: string, options: { overwrite: boolean }): Promise<void> {
+        this._assertSafePath(oldPath, newPath);
         return this._enqueue(`rename ${oldPath} -> ${newPath}`, async (client) => {
             if (!options.overwrite) {
                 const exists = await this._existsRaw(client, newPath);
@@ -700,6 +808,7 @@ export class FtpAdapter implements RemoteAdapter {
     }
 
     async mkdir(remotePath: string): Promise<void> {
+        this._assertSafePath(remotePath);
         return this._enqueue(`mkdir ${remotePath}`, async (client) => {
             // Create parent directories as needed (mkdir -p semantics).
             // FTP MKD does not create intermediate directories — many servers
@@ -722,6 +831,28 @@ export class FtpAdapter implements RemoteAdapter {
                         // Directory (or file) already exists at this segment — keep walking.
                         continue;
                     }
+                    if (looksLikeConnectionLost(err)) {
+                        throw err;
+                    }
+                    // Some servers (e.g. vsftpd) answer a bare "550 Create directory
+                    // operation failed." for an existing directory. Verify the state.
+                    if (await this._isDirectoryRaw(client, current)) {
+                        continue;
+                    }
+                    const existing = await this._statRaw(client, current).catch((statErr: unknown) => {
+                        if (looksLikeConnectionLost(statErr)) {
+                            throw statErr;
+                        }
+                        return undefined;
+                    });
+                    if (existing) {
+                        throw vscode.FileSystemError.FileExists(current);
+                    }
+                    // The segment does not exist, so this is not "not found": most
+                    // likely the server denies creating it.
+                    if (this._extractFtpResponseCode(err) === 550) {
+                        throw vscode.FileSystemError.NoPermissions(err instanceof Error ? err.message : String(err));
+                    }
                     throw this._mapFtpFsError(err, current);
                 }
 
@@ -736,10 +867,33 @@ export class FtpAdapter implements RemoteAdapter {
     // ─── Not Supported ──────────────────────────────────────────
 
     async getUnixMode(remotePath: string): Promise<number | undefined> {
+        this._assertSafePath(remotePath);
         return this._enqueue(`getUnixMode ${remotePath}`, (client) => this._getUnixModeRaw(client, remotePath));
     }
 
     async chmod(remotePath: string, mode: number): Promise<void> {
+        this._assertSafePath(remotePath);
+        return this._enqueue(`chmod ${remotePath}`, async (client) => {
+            const modeStr = mode.toString(8).padStart(3, '0');
+            try {
+                await client.send(`SITE CHMOD ${modeStr} ${remotePath}`);
+            } catch (err) {
+                if (looksLikeConnectionLost(err)) {
+                    throw err;
+                }
+                throw new Error(
+                    vscode.l10n.t(
+                        'The server rejected the permission change (SITE CHMOD) for {0}: {1}',
+                        remotePath,
+                        err instanceof Error ? err.message : String(err)
+                    )
+                );
+            }
+        });
+    }
+
+    /** Best-effort chmod used while copying: servers without SITE CHMOD must not fail the copy. */
+    private async _chmodBestEffort(remotePath: string, mode: number): Promise<void> {
         return this._enqueue(`chmod ${remotePath}`, async (client) => {
             const modeStr = mode.toString(8).padStart(3, '0');
             await client.sendIgnoringError(`SITE CHMOD ${modeStr} ${remotePath}`);
@@ -747,6 +901,7 @@ export class FtpAdapter implements RemoteAdapter {
     }
 
     async copy(src: string, dst: string, options: { overwrite: boolean }): Promise<void> {
+        this._assertSafePath(src, dst);
         const srcStat = await this.stat(src);
 
         if (srcStat.type === vscode.FileType.Directory) {
@@ -759,16 +914,18 @@ export class FtpAdapter implements RemoteAdapter {
             }
 
             await this.mkdir(dst);
-            const srcMode = await this.getUnixMode(src);
-            if (srcMode !== undefined) {
-                await this.chmod(dst, srcMode);
-            }
+            const dirMode = await this.getUnixMode(src);
 
             const entries = await this.readDirectory(src);
             for (const entry of entries) {
                 const childSrc = `${src === '/' ? '' : src}/${entry.name}`;
                 const childDst = `${dst === '/' ? '' : dst}/${entry.name}`;
                 await this.copy(childSrc, childDst, { overwrite: false });
+            }
+            // Apply the source mode last: a read-only source directory would
+            // otherwise make the copy fail while uploading its children.
+            if (dirMode !== undefined) {
+                await this._chmodBestEffort(dst, dirMode);
             }
             return;
         }
@@ -779,7 +936,7 @@ export class FtpAdapter implements RemoteAdapter {
         ]);
         await this.writeFile(dst, content, { create: true, overwrite: options.overwrite });
         if (srcMode !== undefined) {
-            await this.chmod(dst, srcMode);
+            await this._chmodBestEffort(dst, srcMode);
         }
     }
 
@@ -800,44 +957,47 @@ export class FtpAdapter implements RemoteAdapter {
         return this._client;
     }
 
-    private async _enterPassiveModeNatSafe(ftp: FTPContext): Promise<FTPResponse> {
-        const response = await ftp.request('PASV');
-        const target = parsePasvResponse(response.message);
-        const controlHost = this._normalizeControlHost(ftp.socket.remoteAddress);
-
-        let transferHost = target.host;
-        if (controlHost && this._shouldUseControlHostForPassiveTarget(target.host, controlHost)) {
-            transferHost = controlHost;
-            this._logPerf(`prepareTransfer -> PASV host corrected ${target.host} -> ${transferHost}`);
+    /** EPSV: data connection goes to the control host (through the proxy, if any). */
+    private async _enterExtendedPassiveMode(ftp: FTPContext): Promise<FTPResponse> {
+        if (!this._config.proxy) {
+            return enterPassiveModeIPv6(ftp);
         }
-
-        await connectForPassiveTransfer(transferHost, target.port, ftp);
+        const response = await ftp.request('EPSV');
+        await this._openPassiveDataSocket(ftp, parseEpsvResponse(response.message));
         return response;
     }
 
-    private _shouldUseControlHostForPassiveTarget(targetHost: string, controlHost: string): boolean {
-        const normalizedTargetHost = this._normalizeControlHost(targetHost) ?? targetHost;
-        const normalizedControlHost = this._normalizeControlHost(controlHost) ?? controlHost;
-
-        return this._isUnusablePassiveHost(normalizedTargetHost)
-            || (ipIsPrivateV4Address(normalizedTargetHost) && !ipIsPrivateV4Address(normalizedControlHost));
-    }
-
-    private _isUnusablePassiveHost(host: string): boolean {
-        return host === '0.0.0.0'
-            || host === '::'
-            || host === '::1'
-            || host.startsWith('127.');
-    }
-
-    private _normalizeControlHost(host: string | undefined): string | undefined {
-        if (!host) {
-            return undefined;
+    /**
+     * PASV: only the port of the reply is used; the data connection always goes to
+     * the control host. Trusting the server-supplied address would allow FTP bounce
+     * (data redirection to arbitrary hosts) and also covers NAT-rewritten replies.
+     */
+    private async _enterPassiveMode(ftp: FTPContext): Promise<FTPResponse> {
+        if (!this._config.proxy) {
+            return enterPassiveModeIPv4_forceControlHostIP(ftp);
         }
+        const response = await ftp.request('PASV');
+        await this._openPassiveDataSocket(ftp, parsePasvResponse(response.message).port);
+        return response;
+    }
 
-        return host.startsWith('::ffff:')
-            ? host.slice('::ffff:'.length)
-            : host;
+    /** Open a passive data connection through the configured proxy to the control host. */
+    private async _openPassiveDataSocket(ftp: FTPContext, port: number): Promise<void> {
+        const proxy = this._config.proxy;
+        if (!proxy) {
+            const controlHost = ftp.socket.remoteAddress;
+            if (controlHost === undefined) {
+                throw new Error('Control socket is disconnected, can\'t get remote address.');
+            }
+            await connectForPassiveTransfer(controlHost, port, ftp);
+            return;
+        }
+        let socket: Socket = await createProxySocket(proxy, this._proxyPassword, this._config.host, port);
+        if (ftp.socket instanceof TLSSocket) {
+            // Reuse the control connection's TLS session, as basic-ftp does for direct data connections.
+            socket = tlsConnect({ ...ftp.tlsOptions, socket, session: ftp.socket.getSession() });
+        }
+        ftp.dataSocket = socket;
     }
 
     private _getKeepaliveIntervalMs(): number {
@@ -852,9 +1012,12 @@ export class FtpAdapter implements RemoteAdapter {
             return;
         }
 
+        // Tick more often than the interval so the NOOP goes out close to
+        // `intervalMs` after the last activity (not up to 2x later).
+        const tickMs = Math.max(1000, Math.floor(intervalMs / 4));
         this._keepaliveTimer = setInterval(() => {
             void this._maybeSendKeepalive();
-        }, intervalMs);
+        }, tickMs);
     }
 
     private _stopKeepalive(): void {
@@ -902,6 +1065,12 @@ export class FtpAdapter implements RemoteAdapter {
                 entries = await client.list(remotePath);
             } catch (err) {
                 throw this._mapFtpFsError(err, remotePath);
+            } finally {
+                try {
+                    await client.cd('/');
+                } catch {
+                    // Ignore CWD reset error
+                }
             }
             const filtered = entries.filter((entry) => entry.name !== '.' && entry.name !== '..');
             if (filtered.length > 0) {
@@ -938,14 +1107,22 @@ export class FtpAdapter implements RemoteAdapter {
                 return undefined;
             }
 
+            const mode = entry.permissions ? (entry.permissions.user << 6) | (entry.permissions.group << 3) | entry.permissions.world : undefined;
             return {
-                type: this._mapFtpFileType(entry),
+                type: await this._resolveListedType(client, parentDir, entry),
                 ctime: 0,
                 mtime: entry.modifiedAt ? entry.modifiedAt.getTime() : 0,
                 size: entry.size,
+                mode,
             };
         } catch {
             return undefined;
+        } finally {
+            try {
+                await client.cd('/');
+            } catch {
+                // Ignore CWD reset error
+            }
         }
     }
 
@@ -984,16 +1161,24 @@ export class FtpAdapter implements RemoteAdapter {
                 entries = await client.list(parentDir);
             } catch (err) {
                 throw this._mapFtpFsError(err, remotePath);
+            } finally {
+                try {
+                    await client.cd('/');
+                } catch {
+                    // Ignore CWD reset error
+                }
             }
             const entry = entries.find(e => e.name === baseName);
             if (!entry) {
                 throw vscode.FileSystemError.FileNotFound(remotePath);
             }
+            const mode = entry.permissions ? (entry.permissions.user << 6) | (entry.permissions.group << 3) | entry.permissions.world : undefined;
             return {
-                type: this._mapFtpFileType(entry),
+                type: await this._resolveListedType(client, parentDir, entry),
                 ctime: 0,
                 mtime: entry.modifiedAt ? entry.modifiedAt.getTime() : 0,
                 size: entry.size,
+                mode,
             };
         }
     }
@@ -1003,9 +1188,43 @@ export class FtpAdapter implements RemoteAdapter {
         try {
             await this._statRaw(client, remotePath);
             return true;
-        } catch {
+        } catch (err) {
+            // Only "not found" means absent; connection loss, timeouts and denied
+            // listings must surface instead of being read as "does not exist".
+            if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') {
+                return false;
+            }
+            throw err;
+        }
+    }
+
+    /** True if `remotePath` can be entered with CWD (i.e. it is, or links to, a directory). CWD is reset to '/'. */
+    private async _isDirectoryRaw(client: FTPClient, remotePath: string): Promise<boolean> {
+        try {
+            await client.cd(remotePath);
+        } catch (err) {
+            if (looksLikeConnectionLost(err)) {
+                throw err;
+            }
             return false;
         }
+        try {
+            await client.cd('/');
+        } catch {
+            // Ignore CWD reset error
+        }
+        return true;
+    }
+
+    /** Map a listing entry's type; symlinks are resolved to SymbolicLink | Directory/File like the SSH adapter. */
+    private async _resolveListedType(client: FTPClient, parentDir: string, info: FileInfo): Promise<vscode.FileType> {
+        const type = this._mapFtpFileType(info);
+        if (type !== vscode.FileType.SymbolicLink) {
+            return type;
+        }
+        const target = `${parentDir.replace(/\/+$/, '')}/${info.name}`;
+        const isDirectory = await this._isDirectoryRaw(client, target);
+        return vscode.FileType.SymbolicLink | (isDirectory ? vscode.FileType.Directory : vscode.FileType.File);
     }
 
     /** Get Unix mode bits from a directory listing, without going through the queue. */
@@ -1022,6 +1241,12 @@ export class FtpAdapter implements RemoteAdapter {
             return (user << 6) | (group << 3) | world;
         } catch {
             return undefined;
+        } finally {
+            try {
+                await client.cd('/');
+            } catch {
+                // Ignore CWD reset error
+            }
         }
     }
 
@@ -1038,6 +1263,22 @@ export class FtpAdapter implements RemoteAdapter {
     }
 
     private _mapFtpFsError(error: unknown, remotePath: string): Error {
+        // FTP uses 550 for permission and "not empty" failures too: do not report them as
+        // "not found" (the provider would cache the path as nonexistent).
+        const code = this._extractFtpResponseCode(error);
+        if (code !== undefined && code >= 400) {
+            const lower = (error instanceof Error ? error.message : String(error)).toLowerCase();
+            if (
+                lower.includes('permission denied')
+                || lower.includes('access denied')
+                || lower.includes('not permitted')
+                || lower.includes('not empty')
+                || lower.includes('read-only')
+            ) {
+                return vscode.FileSystemError.NoPermissions(error instanceof Error ? error.message : String(error));
+            }
+        }
+
         if (this._isMissingPathError(error)) {
             return vscode.FileSystemError.FileNotFound(remotePath);
         }

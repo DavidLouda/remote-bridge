@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as crypto from 'crypto';
 import { ConnectionConfig, ImportResult } from '../types/connection';
 import { ConnectionManager } from '../services/connectionManager';
 
@@ -100,35 +101,35 @@ export class ImportPreviewPanel {
         });
     }
 
-    /** Filter an ImportResult down to the selected indices, keeping per-id secrets in sync. */
+    /**
+     * Filter an ImportResult down to the selected indices.
+     * Credential maps are keyed by the importers' own import keys (not by connection id,
+     * which does not exist yet), so they are passed through unchanged and
+     * ConnectionManager.importConnections looks them up per kept connection.
+     * Folders are narrowed to those used by a kept connection (plus their ancestors).
+     */
     private static _filterResult(result: ImportResult, selected: Set<number>): ImportResult {
         const keptConnections: ConnectionConfig[] = [];
-        const keptIds = new Set<string>();
+        const neededFolders = new Set<string>();
+        const trimPath = (p: string) => p.replace(/^\/+|\/+$/g, '');
         result.imported.forEach((conn, index) => {
             if (selected.has(index)) {
                 keptConnections.push(conn);
-                keptIds.add(conn.id);
+                if (conn.folderId) {
+                    const segments = trimPath(conn.folderId).split('/').filter(Boolean);
+                    for (let i = 1; i <= segments.length; i++) {
+                        neededFolders.add(segments.slice(0, i).join('/'));
+                    }
+                }
             }
         });
-
-        const filterRecord = (rec?: Map<string, string>) => {
-            if (!rec) { return undefined; }
-            const out = new Map<string, string>();
-            for (const id of keptIds) {
-                const value = rec.get(id);
-                if (value !== undefined) { out.set(id, value); }
-            }
-            return out.size > 0 ? out : undefined;
-        };
 
         return {
             ...result,
             imported: keptConnections,
             // Skip count gets bumped by the number of dropped rows.
             skipped: result.skipped + (result.imported.length - keptConnections.length),
-            passwords: filterRecord(result.passwords),
-            passphrases: filterRecord(result.passphrases),
-            proxyPasswords: filterRecord(result.proxyPasswords),
+            folders: result.folders?.filter((f) => neededFolders.has(trimPath(f.path))),
         };
     }
 
@@ -256,12 +257,6 @@ ${tbody}
     }
 
     private static _nonce(): string {
-        let s = '';
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-        for (let i = 0; i < 32; i++) {
-            s += chars.charAt(Math.floor(Math.random() * chars.length));
-        }
-        return s;
+        return crypto.randomBytes(16).toString('hex');
     }
 }
-

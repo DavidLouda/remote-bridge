@@ -73,8 +73,10 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
         }
 
         const config = this._resolveConnection(connectionName);
-        const remotePath = this._ensureWithinWorkspace(originalPath, config);
+        const lexicalPath = this._ensureWithinWorkspace(originalPath, config);
         const adapter = await this._pool.getAdapter(config);
+        // Reject symlinks that point outside the workspace root
+        const remotePath = await this._resolveSymlinks(lexicalPath, config, adapter);
 
         // ── Content search mode ──────────────────────────────────────────────
         if (pattern) {
@@ -85,7 +87,8 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
             if (adapter.supportsExec && adapter.exec) {
                 const os = config.os ?? 'linux';
                 const grepCommand = shell.grepSearch(pattern, remotePath, namePattern, os, ctx, isCaseSensitive, limit, excludePattern);
-                const result = await this._withTimeout(adapter.exec(grepCommand), undefined, `grep ${remotePath}`);
+                const result = await this._execBounded(adapter, grepCommand, { token });
+                if (result.timedOut) { throw new Error(vscode.l10n.t('{0} timed out after {1} ms', `grep ${remotePath}`, String(SearchFilesTool.DEFAULT_EXEC_TIMEOUT_MS))); }
 
                 if (result.exitCode === 1) {
                     return new vscode.LanguageModelToolResult([
@@ -115,23 +118,17 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
                     ]);
                 }
                 return new vscode.LanguageModelToolResult([
-                    new vscode.LanguageModelTextPart(cleaned || vscode.l10n.t('No matches found')),
+                    new vscode.LanguageModelTextPart(cleaned ? shell.capToolOutput(cleaned) : vscode.l10n.t('No matches found')),
                 ]);
             }
 
             // FTP fallback: recursive readDirectory + local regex match
             const results: string[] = [];
-            // ReDoS guard: long or pathological patterns are downgraded to a
-            // literal substring search via RegExp escape — LLM-supplied patterns
-            // like (a+)+x can otherwise pin a worker for seconds.
-            const REDOS_PATTERN_LIMIT = 200;
-            let regex: RegExp;
-            try {
-                const safe = pattern.length <= REDOS_PATTERN_LIMIT
-                    ? pattern
-                    : pattern.slice(0, REDOS_PATTERN_LIMIT).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                regex = new RegExp(safe, isCaseSensitive ? 'g' : 'gi');
-            } catch {
+            // ReDoS guard: long or pathological patterns (nested quantifiers such as
+            // (a+)+x) are downgraded to a literal substring search, and over-long
+            // lines are only tested up to a cap — RegExp.test cannot be interrupted.
+            const regex = shell.buildSafeRegex(pattern, isCaseSensitive ? '' : 'i');
+            if (!regex) {
                 return new vscode.LanguageModelToolResult([
                     new vscode.LanguageModelTextPart(
                         vscode.l10n.t('Invalid regex pattern: "{0}"', pattern)
@@ -167,7 +164,7 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
                 for (const entry of entries) {
                     if (matchCount >= maxMatches || token.isCancellationRequested) { break; }
                     const fullPath = dirPath === '/' ? `/${entry.name}` : `${dirPath}/${entry.name}`;
-                    if (excludeRegex && excludeRegex.test(fullPath)) { continue; }
+                    if (excludeRegex && this._isExcluded(excludeRegex, excludePattern!, entry.name, fullPath)) { continue; }
                     // Skip symlinks — prevents traversal cycles when servers report
                     // them via readdir.
                     const isSymlink = (entry.type & vscode.FileType.SymbolicLink) !== 0;
@@ -179,10 +176,13 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
 
                     try {
                         const content = await adapter.readFile(fullPath);
+                        // Like `grep -I`: skip binary files (null byte in the first 8 KB)
+                        if (content.subarray(0, 8192).indexOf(0) !== -1) { continue; }
                         const text = new TextDecoder().decode(content);
                         const lines = text.split('\n');
                         for (let i = 0; i < lines.length && matchCount < maxMatches; i++) {
-                            if (regex.test(lines[i])) {
+                            const lineText = lines[i];
+                            if (regex.test(lineText.length > shell.MAX_REGEX_LINE_CHARS ? lineText.slice(0, shell.MAX_REGEX_LINE_CHARS) : lineText)) {
                                 if (ctx > 0) {
                                     const ctxStart = Math.max(0, i - ctx);
                                     const ctxEnd = Math.min(lines.length - 1, i + ctx);
@@ -195,7 +195,6 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
                                 }
                                 matchCount++;
                             }
-                            regex.lastIndex = 0;
                         }
                     } catch { /* skip unreadable files */ }
                 }
@@ -203,16 +202,14 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
 
             await searchDir(remotePath, 0);
 
-            if (results.length === 0) {
-                return new vscode.LanguageModelToolResult([
-                    new vscode.LanguageModelTextPart(
-                        vscode.l10n.t('No matches found for "{0}" in {1}', pattern, remotePath)
-                    ),
-                ]);
-            }
             // Surface truncation so the model can suggest narrowing the search
-            // instead of trusting an incomplete result set.
-            const parts: string[] = [results.join('\n')];
+            // instead of trusting an incomplete result set (also when nothing matched).
+            const parts: string[] = [];
+            if (results.length === 0) {
+                parts.push(vscode.l10n.t('No matches found for "{0}" in {1}', pattern, remotePath));
+            } else {
+                parts.push(shell.capToolOutput(results.join('\n')));
+            }
             if (truncated === 'depth') {
                 parts.push(vscode.l10n.t('⚠️ Search truncated: maximum directory depth ({0}) reached. Narrow the path or refine the pattern.', String(FTP_MAX_DEPTH)));
             } else if (truncated === 'dirs') {
@@ -230,7 +227,8 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
         if (adapter.supportsExec && adapter.exec) {
             const os = config.os ?? 'linux';
             const cmd = shell.findCmd(remotePath, namePattern!, limit, os, typeFilter, excludePattern);
-            const result = await this._withTimeout(adapter.exec(cmd), undefined, `find ${remotePath}`);
+            const result = await this._execBounded(adapter, cmd, { token });
+            if (result.timedOut) { throw new Error(vscode.l10n.t('{0} timed out after {1} ms', `find ${remotePath}`, String(SearchFilesTool.DEFAULT_EXEC_TIMEOUT_MS))); }
 
             if (result.exitCode !== 0 && !result.stdout.trim()) {
                 return new vscode.LanguageModelToolResult([
@@ -251,7 +249,7 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
             const lines = output.split('\n').filter(l => l.length > 0);
             return new vscode.LanguageModelToolResult([
                 new vscode.LanguageModelTextPart(
-                    `[${lines.length} result(s) for "${namePattern}" in ${remotePath}]\n${output}`
+                    shell.capToolOutput(`[${lines.length} result(s) for "${namePattern}" in ${remotePath}]\n${output}`)
                 ),
             ]);
         }
@@ -260,7 +258,7 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
         const matches: string[] = [];
         const excludeRegex = excludePattern ? this._globToRegex(excludePattern) : null;
         // Hard caps consistent with the FTP grep fallback above.
-        await this._findRecursive(adapter, remotePath, namePattern!, matches, limit, 0, 16, typeFilter, excludeRegex);
+        await this._findRecursive(adapter, remotePath, namePattern!, matches, limit, 0, 16, typeFilter, excludeRegex, excludePattern);
 
         if (matches.length === 0) {
             return new vscode.LanguageModelToolResult([
@@ -272,7 +270,7 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
         const output = matches.join('\n');
         return new vscode.LanguageModelToolResult([
             new vscode.LanguageModelTextPart(
-                `[${matches.length} result(s) for "${namePattern}" in ${remotePath}]\n${output}`
+                shell.capToolOutput(`[${matches.length} result(s) for "${namePattern}" in ${remotePath}]\n${output}`)
             ),
         ]);
     }
@@ -287,6 +285,7 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
         maxDepth: number,
         typeFilter?: 'file' | 'directory',
         excludeRegex?: RegExp | null,
+        excludePattern?: string,
         state: { dirsScanned: number; maxDirs: number } = { dirsScanned: 0, maxDirs: 5000 }
     ): Promise<void> {
         if (depth > maxDepth || matches.length >= limit) { return; }
@@ -300,7 +299,7 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
         for (const entry of entries) {
             if (matches.length >= limit) { break; }
             const fullPath = dir === '/' ? `/${entry.name}` : `${dir}/${entry.name}`;
-            if (excludeRegex && excludeRegex.test(fullPath)) { continue; }
+            if (excludeRegex && excludePattern && this._isExcluded(excludeRegex, excludePattern, entry.name, fullPath)) { continue; }
             // Skip symlinks to avoid traversal cycles on broken servers.
             if ((entry.type & vscode.FileType.SymbolicLink) !== 0) { continue; }
 
@@ -312,9 +311,17 @@ export class SearchFilesTool extends BaseTool implements vscode.LanguageModelToo
                 }
             }
             if (entry.type === vscode.FileType.Directory) {
-                await this._findRecursive(adapter, fullPath, pattern, matches, limit, depth + 1, maxDepth, typeFilter, excludeRegex, state);
+                await this._findRecursive(adapter, fullPath, pattern, matches, limit, depth + 1, maxDepth, typeFilter, excludeRegex, excludePattern, state);
             }
         }
+    }
+
+    /**
+     * Same semantics as the SSH `find`: a pattern without '/' matches the entry
+     * name (so 'node_modules' or '2026' work); a pattern with '/' matches the path.
+     */
+    private _isExcluded(regex: RegExp, pattern: string, name: string, fullPath: string): boolean {
+        return pattern.includes('/') ? regex.test(fullPath) : regex.test(name);
     }
 
     private _globToRegex(glob: string): RegExp {

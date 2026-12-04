@@ -88,27 +88,36 @@ export class SshConfigImporter {
                 continue;
             }
 
-            const alias = hostPatterns(section.value).find(
+            const concrete = hostPatterns(section.value).filter(
                 (pattern) => !pattern.startsWith('!') && !/[*?]/.test(pattern)
             );
             // Wildcard-only and negation entries are defaults, not hosts
-            if (!alias) {
+            if (concrete.length === 0) {
                 result.skipped++;
                 continue;
             }
-            // The same host may appear in several blocks; compute() merges them.
-            if (importedAliases.has(alias)) {
-                continue;
-            }
-            importedAliases.add(alias);
+            // Other aliases of the block are separate machines only when the
+            // block derives HostName/IdentityFile from the alias (%h/%n).
+            const aliases = [
+                concrete[0],
+                ...concrete.slice(1).filter((extra) => usesAliasToken(config.compute(extra, { ignoreCase: true }))),
+            ];
 
-            try {
-                result.imported.push(this._buildConnection(config, alias, result) as ConnectionConfig);
-            } catch (err) {
-                result.errors.push(
-                    vscode.l10n.t('Failed to import host "{0}": {1}', alias, String(err))
-                );
-                result.skipped++;
+            for (const alias of aliases) {
+                // The same host may appear in several blocks; compute() merges them.
+                if (importedAliases.has(alias)) {
+                    continue;
+                }
+                importedAliases.add(alias);
+
+                try {
+                    result.imported.push(this._buildConnection(config, alias, result) as ConnectionConfig);
+                } catch (err) {
+                    result.errors.push(
+                        vscode.l10n.t('Failed to import host "{0}": {1}', alias, String(err))
+                    );
+                    result.skipped++;
+                }
             }
         }
 
@@ -121,10 +130,15 @@ export class SshConfigImporter {
         result: ImportResult
     ): Omit<ConnectionConfig, 'id' | 'sortOrder'> {
         const computed = config.compute(alias, { ignoreCase: true });
-        const hostname = firstValue(computed['hostname']) || alias;
-        const user = firstValue(computed['user']) || process.env.USER || process.env.USERNAME || 'root';
+        const hostname = expandTokens(firstValue(computed['hostname']) || alias, { alias, host: alias });
+        const user = expandTokens(
+            firstValue(computed['user']) || process.env.USER || process.env.USERNAME || 'root',
+            { alias, host: hostname }
+        );
         const port = parseInt(firstValue(computed['port']) ?? '', 10);
-        const identityFile = firstValue(computed['identityfile']);
+        const tokenContext = { alias, host: hostname, user, port: isNaN(port) ? DEFAULT_PORTS.ssh : port };
+        const rawIdentityFile = firstValue(computed['identityfile']);
+        const identityFile = rawIdentityFile ? expandTokens(rawIdentityFile, tokenContext) : undefined;
         const identityAgent = firstValue(computed['identityagent']);
         const useAgent = !identityFile && !!identityAgent && identityAgent.toLowerCase() !== 'none';
 
@@ -166,7 +180,24 @@ export class SshConfigImporter {
         // hops (only the first hop is supported). "none" disables it.
         const proxyJump = firstValue(computed['proxyjump']);
         if (proxyJump && proxyJump.toLowerCase() !== 'none') {
-            connection.jumpHost = this._buildJumpHost(config, proxyJump.split(',')[0].trim(), connection.username, result);
+            const hops = proxyJump.split(',').map((hop) => hop.trim()).filter(Boolean);
+            if (hops.length > 1) {
+                result.errors.push(
+                    vscode.l10n.t('SSH config host "{0}" uses several ProxyJump hops; only the first one ("{1}") was imported.', alias, hops[0])
+                );
+            }
+            connection.jumpHost = this._buildJumpHost(
+                config,
+                expandTokens(hops[0] ?? proxyJump, tokenContext),
+                connection.username,
+                result
+            );
+        }
+        const proxyCommand = firstValue(computed['proxycommand']);
+        if (proxyCommand && proxyCommand.toLowerCase() !== 'none') {
+            result.errors.push(
+                vscode.l10n.t('SSH config host "{0}" uses ProxyCommand, which is not imported; the connection goes directly to the host.', alias)
+            );
         }
 
         return connection;
@@ -199,12 +230,24 @@ export class SshConfigImporter {
         // HostName, User, Port and IdentityFile like ssh does.
         const computed = config.compute(jumpHostname, { ignoreCase: true });
         const resolvedPort = parseInt(firstValue(computed['port']) ?? '', 10);
-        const identityFile = firstValue(computed['identityfile']);
+        const rawJumpIdentity = firstValue(computed['identityfile']);
+        const jumpResolvedHost = expandTokens(firstValue(computed['hostname']) || jumpHostname, {
+            alias: jumpHostname,
+            host: jumpHostname,
+        });
+        const identityFile = rawJumpIdentity
+            ? expandTokens(rawJumpIdentity, {
+                alias: jumpHostname,
+                host: jumpResolvedHost,
+                user: jumpUser || firstValue(computed['user']) || defaultUser,
+                port: jumpPort ?? (isNaN(resolvedPort) ? DEFAULT_PORTS.ssh : resolvedPort),
+            })
+            : undefined;
         const identityAgent = firstValue(computed['identityagent']);
         const useAgent = !identityFile && !!identityAgent && identityAgent.toLowerCase() !== 'none';
 
         const jumpConfig: JumpHostConfig = {
-            host: firstValue(computed['hostname']) || jumpHostname,
+            host: jumpResolvedHost,
             port: jumpPort ?? (isNaN(resolvedPort) ? DEFAULT_PORTS.ssh : resolvedPort),
             username: jumpUser || firstValue(computed['user']) || defaultUser,
             // Without a key or agent, the jump host most likely relies on the
@@ -254,6 +297,35 @@ function hostPatterns(value: string | { val: string }[]): string[] {
     return (Array.isArray(value) ? value.map((entry) => entry.val) : [value])
         .flatMap((pattern) => pattern.split(/\s+/))
         .filter(Boolean);
+}
+
+/** True when HostName/IdentityFile derive from the alias (%h / %n). */
+function usesAliasToken(computed: Record<string, string | string[]>): boolean {
+    return ['hostname', 'identityfile'].some((key) =>
+        [computed[key] ?? []].flat().some((value) => /%[hn]/.test(String(value)))
+    );
+}
+
+/**
+ * Expand the OpenSSH tokens that ssh-config's compute() leaves alone:
+ * %% %h %n %r %u %d %p. Unknown tokens are kept as they are.
+ */
+function expandTokens(
+    value: string,
+    ctx: { alias: string; host: string; user?: string; port?: number }
+): string {
+    return value.replace(/%(.)/g, (match, token: string) => {
+        switch (token) {
+            case '%': return '%';
+            case 'h': return ctx.host;
+            case 'n': return ctx.alias;
+            case 'r': return ctx.user ?? match;
+            case 'u': return os.userInfo().username;
+            case 'd': return os.homedir();
+            case 'p': return ctx.port !== undefined ? String(ctx.port) : match;
+            default: return match;
+        }
+    });
 }
 
 /** First value of a computed option (repeatable options are lists). */

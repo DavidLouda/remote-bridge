@@ -20,6 +20,9 @@ interface ReadFileInput {
  * LM Tool: Read a file (or a range of lines) from a remote server.
  */
 export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<ReadFileInput> {
+    /** Largest file that is downloaded into memory for a full/FTP read. */
+    private static readonly MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+
     constructor(
         _connectionManager: ConnectionManager,
         _pool: ConnectionPool,
@@ -38,8 +41,8 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
             rangeInfo = ` (${vscode.l10n.t('searching for "{0}"', options.input.search)})`;
         } else if (options.input.tail) {
             rangeInfo = ` (${vscode.l10n.t('last {0} lines', String(options.input.tail))})`;
-        } else if (options.input.startLine) {
-            rangeInfo = ` (${vscode.l10n.t('lines {0}-{1}', String(options.input.startLine), String(options.input.endLine || '∞'))})`;
+        } else if (options.input.startLine || options.input.endLine) {
+            rangeInfo = ` (${vscode.l10n.t('lines {0}-{1}', String(options.input.startLine || 1), String(options.input.endLine || '∞'))})`;
         }
         return {
             invocationMessage: vscode.l10n.t('Reading {0} on {1}{2}...', options.input.path, connName, rangeInfo),
@@ -61,9 +64,14 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
             throw new Error(vscode.l10n.t('endLine ({0}) must be >= startLine ({1})', String(endLine), String(startLine)));
         }
 
+        // endLine alone means "from the first line up to endLine"
+        const rangeStart = startLine ?? (endLine !== undefined ? 1 : undefined);
+
         const config = this._resolveConnection(connectionName);
-        const remotePath = this._ensureWithinWorkspace(originalPath, config);
+        const lexicalPath = this._ensureWithinWorkspace(originalPath, config);
         const adapter = await this._pool.getAdapter(config);
+        // Reject symlinks that point outside the workspace root
+        const remotePath = await this._resolveSymlinks(lexicalPath, config, adapter);
 
         // ── Search mode: grep inside a single file ──
         if (search !== undefined) {
@@ -74,10 +82,17 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
             if (adapter.supportsExec && adapter.exec) {
                 const os = config.os ?? 'linux';
                 const cmd = shell.grepInFile(search, remotePath, ctx, os, limit);
-                const result = await this._withTimeout(adapter.exec(cmd), undefined, `grep ${remotePath}`);
+                const result = await this._execBounded(adapter, cmd, { token });
+                if (result.timedOut) { throw new Error(vscode.l10n.t('{0} timed out after {1} ms', `grep ${remotePath}`, String(ReadFileTool.DEFAULT_EXEC_TIMEOUT_MS))); }
 
-                // grep exit 1 = no matches
+                // grep exit 1 = no matches. But the command also exits 1 when the line count
+                // fails (missing file, directory, no permission): then stderr is set and the
+                // first stdout line is not a number.
                 if (result.exitCode === 1) {
+                    const firstLine = (result.stdout || '').split('\n')[0]?.trim() ?? '';
+                    if (result.stderr?.trim() || !/^\d+$/.test(firstLine)) {
+                        throw new Error(result.stderr?.trim() || vscode.l10n.t('Failed to search file'));
+                    }
                     const totalLines = parseInt((result.stdout || '').split('\n')[0]?.trim(), 10) || 0;
                     return new vscode.LanguageModelToolResult([
                         new vscode.LanguageModelTextPart(
@@ -85,7 +100,7 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
                         ),
                     ]);
                 }
-                if (result.exitCode !== 0 && result.exitCode !== 1) {
+                if (result.exitCode !== 0 && result.exitCode !== 1 && !result.truncated) {
                     throw new Error(result.stderr || vscode.l10n.t('Failed to search file'));
                 }
 
@@ -97,7 +112,7 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
 
                 return new vscode.LanguageModelToolResult([
                     new vscode.LanguageModelTextPart(
-                        `[File: ${remotePath} | Total lines: ${totalLines} | Search: "${search}" (±${ctx} context)]\n${grepOutput}`
+                        shell.capToolOutput(`[File: ${remotePath} | Total lines: ${totalLines} | Search: "${search}" (±${ctx} context)]\n${grepOutput}`)
                     ),
                 ]);
             }
@@ -106,24 +121,18 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
             const content = await this._getFileContent(config.id, remotePath, adapter);
             const allLines = content.split('\n');
             const totalLines = content.endsWith('\n') ? allLines.length - 1 : allLines.length;
-            // Guard against ReDoS: limit pattern length and always escape to literal string
-            // (LLM-supplied regex with nested quantifiers can cause catastrophic backtracking)
-            const safePattern = search.length <= 200
-                ? search
-                : search.slice(0, 200);
-            let regex: RegExp;
-            try {
-                regex = new RegExp(safePattern, 'gi');
-            } catch {
-                regex = new RegExp(safePattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-            }
+            // Guard against ReDoS: LLM-supplied regex with nested quantifiers can cause
+            // catastrophic backtracking, so risky/long patterns become literal matches and
+            // over-long lines are only tested up to a cap. Invalid regex => literal too.
+            const regex = shell.buildSafeRegex(search, 'i')
+                ?? new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 
             const matchIndices: number[] = [];
             for (let i = 0; i < allLines.length; i++) {
-                if (regex.test(allLines[i])) {
+                const line = allLines[i];
+                if (regex.test(line.length > shell.MAX_REGEX_LINE_CHARS ? line.slice(0, shell.MAX_REGEX_LINE_CHARS) : line)) {
                     matchIndices.push(i);
                 }
-                regex.lastIndex = 0;
             }
 
             if (matchIndices.length === 0) {
@@ -154,8 +163,8 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
 
             return new vscode.LanguageModelToolResult([
                 new vscode.LanguageModelTextPart(
-                    `[File: ${remotePath} | Total lines: ${totalLines} | Matches: ${matchIndices.length} (showing with ±${ctx} context)]\n---\n${blocks.join('\n---\n')}`
-                ),
+                        shell.capToolOutput(`[File: ${remotePath} | Total lines: ${totalLines} | Matches: ${matchIndices.length} (showing with ±${ctx} context)]\n---\n${blocks.join('\n---\n')}`)
+                    ),
             ]);
         }
 
@@ -166,9 +175,10 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
             if (adapter.supportsExec && adapter.exec) {
                 const os = config.os ?? 'linux';
                 const cmd = shell.tailRead(remotePath, tailCount, os);
-                const result = await this._withTimeout(adapter.exec(cmd), undefined, `tail ${remotePath}`);
+                const result = await this._execBounded(adapter, cmd, { token });
+                if (result.timedOut) { throw new Error(vscode.l10n.t('{0} timed out after {1} ms', `tail ${remotePath}`, String(ReadFileTool.DEFAULT_EXEC_TIMEOUT_MS))); }
 
-                if (result.exitCode !== 0) {
+                if (result.exitCode !== 0 && !result.truncated) {
                     throw new Error(result.stderr || vscode.l10n.t('Failed to read file'));
                 }
 
@@ -186,7 +196,7 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
 
                 return new vscode.LanguageModelToolResult([
                     new vscode.LanguageModelTextPart(
-                        `[File: ${remotePath} | Total lines: ${totalLines} | Showing last ${contentLines.length} lines (${startFrom}-${totalLines})]\n${resultText}`
+                        shell.capToolOutput(`[File: ${remotePath} | Total lines: ${totalLines} | Showing last ${contentLines.length} lines (${startFrom}-${totalLines})]\n${resultText}`)
                     ),
                 ]);
             }
@@ -204,20 +214,21 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
 
             return new vscode.LanguageModelToolResult([
                 new vscode.LanguageModelTextPart(
-                    `[File: ${remotePath} | Total lines: ${totalLines} | Showing last ${selectedLines.length} lines (${start + 1}-${totalLines})]\n${resultText}`
-                ),
+                        shell.capToolOutput(`[File: ${remotePath} | Total lines: ${totalLines} | Showing last ${selectedLines.length} lines (${start + 1}-${totalLines})]\n${resultText}`)
+                    ),
             ]);
         }
 
         // ── SSH optimized: partial read via sed (avoids downloading entire file) ──
-        if (startLine !== undefined && adapter.supportsExec && adapter.exec) {
+        if (rangeStart !== undefined && adapter.supportsExec && adapter.exec) {
             const os = config.os ?? 'linux';
             const endArg = endLine !== undefined ? String(endLine) : '$';
             // Get total line count + requested range in one SSH round-trip
-            const cmd = shell.readPartial(remotePath, startLine, endArg, os);
-            const result = await this._withTimeout(adapter.exec(cmd), undefined, `read ${remotePath}`);
+            const cmd = shell.readPartial(remotePath, rangeStart, endArg, os);
+            const result = await this._execBounded(adapter, cmd, { token });
+            if (result.timedOut) { throw new Error(vscode.l10n.t('{0} timed out after {1} ms', `read ${remotePath}`, String(ReadFileTool.DEFAULT_EXEC_TIMEOUT_MS))); }
 
-            if (result.exitCode !== 0) {
+            if (result.exitCode !== 0 && !result.truncated) {
                 throw new Error(result.stderr || vscode.l10n.t('Failed to read file'));
             }
 
@@ -231,13 +242,13 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
 
             const actualEnd = endLine !== undefined ? Math.min(endLine, totalLines) : totalLines;
             const resultText = contentLines
-                .map((line, i) => `${startLine + i}: ${line}`)
+                .map((line, i) => `${rangeStart + i}: ${line}`)
                 .join('\n');
 
             return new vscode.LanguageModelToolResult([
                 new vscode.LanguageModelTextPart(
-                    `[File: ${remotePath} | Total lines: ${totalLines} | Showing lines ${startLine}-${actualEnd}]\n${resultText}`
-                ),
+                        shell.capToolOutput(`[File: ${remotePath} | Total lines: ${totalLines} | Showing lines ${rangeStart}-${actualEnd}]\n${resultText}`)
+                    ),
             ]);
         }
 
@@ -247,8 +258,8 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
         // Don't count trailing empty line from final \n
         const totalLines = content.endsWith('\n') ? allLines.length - 1 : allLines.length;
 
-        if (startLine !== undefined) {
-            const start = Math.max(1, startLine) - 1;
+        if (rangeStart !== undefined) {
+            const start = Math.max(1, rangeStart) - 1;
             const end = endLine !== undefined ? Math.min(allLines.length, endLine) : allLines.length;
             const selectedLines = allLines.slice(start, end);
 
@@ -258,8 +269,8 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
 
             return new vscode.LanguageModelToolResult([
                 new vscode.LanguageModelTextPart(
-                    `[File: ${remotePath} | Total lines: ${totalLines} | Showing lines ${startLine}-${end}]\n${resultText}`
-                ),
+                        shell.capToolOutput(`[File: ${remotePath} | Total lines: ${totalLines} | Showing lines ${rangeStart}-${end}]\n${resultText}`)
+                    ),
             ]);
         }
 
@@ -271,15 +282,15 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
                 .join('\n');
             return new vscode.LanguageModelToolResult([
                 new vscode.LanguageModelTextPart(
-                    `\u26a0 FILE TOO LARGE (${totalLines} lines) — only first ${TRUNCATED_SHOW_LINES} lines shown below.\nTo find specific content: call this tool again with the \`search\` parameter (supports regex, e.g. search: "img|overflow|product"). Do NOT use runCommand with grep.\nTo read a range: use \`startLine\`/\`endLine\`. To read the entire file: set \`startLine: 1\`.\n\n[File: ${remotePath} | Total lines: ${totalLines} | Preview: first ${TRUNCATED_SHOW_LINES} lines]\n${truncatedContent}`
-                ),
+                        shell.capToolOutput(`\u26a0 FILE TOO LARGE (${totalLines} lines) — only first ${TRUNCATED_SHOW_LINES} lines shown below.\nTo find specific content: call this tool again with the \`search\` parameter (supports regex, e.g. search: "img|overflow|product"). Do NOT use runCommand with grep.\nTo read a range: use \`startLine\`/\`endLine\`. To read the entire file: set \`startLine: 1\`.\n\n[File: ${remotePath} | Total lines: ${totalLines} | Preview: first ${TRUNCATED_SHOW_LINES} lines]\n${truncatedContent}`)
+                    ),
             ]);
         }
 
         return new vscode.LanguageModelToolResult([
             new vscode.LanguageModelTextPart(
-                `[File: ${remotePath} | Total lines: ${totalLines}]\n${content}`
-            ),
+                        shell.capToolOutput(`[File: ${remotePath} | Total lines: ${totalLines}]\n${content}`)
+                    ),
         ]);
     }
 
@@ -287,7 +298,18 @@ export class ReadFileTool extends BaseTool implements vscode.LanguageModelTool<R
         const cacheKey = this._cache.makeKey(configId, remotePath);
         let content = this._cache.getContent(cacheKey);
         if (!content) {
-            content = await adapter.readFile(remotePath);
+            // Refuse to pull a huge file into memory just to show a few lines of it.
+            // Only on exec-capable adapters: there startLine/endLine, tail and search run remotely.
+            // FTP has no partial-read alternative, so its whole-file fallbacks stay unrestricted.
+            let size: number | undefined;
+            try { if (adapter.supportsExec) { size = (await adapter.stat(remotePath)).size; } } catch { /* unknown size: try the download */ }
+            if (size !== undefined && size > ReadFileTool.MAX_DOWNLOAD_BYTES) {
+                throw new Error(vscode.l10n.t(
+                    'File is too large to read in full ({0} MB). Use startLine/endLine, tail or search to read part of it.',
+                    (size / (1024 * 1024)).toFixed(1)
+                ));
+            }
+            content = await this._withTimeout(adapter.readFile(remotePath), undefined, `read ${remotePath}`);
             this._cache.setContent(cacheKey, content);
         }
         // Binary detection: check first 8 KB for null bytes

@@ -106,6 +106,16 @@ export class BackupService {
             const backupDir = vscode.Uri.joinPath(this._storageUri, 'backups');
             await vscode.workspace.fs.createDirectory(backupDir);
 
+            // The in-memory guard resets on every restart: keep today's existing
+            // backup (taken before later changes) instead of overwriting it.
+            try {
+                await vscode.workspace.fs.stat(vscode.Uri.joinPath(backupDir, `daily-${today}.json`));
+                this._lastBackupDate = today;
+                return;
+            } catch {
+                // No backup for today yet — create it below.
+            }
+
             const backup: BackupFile = {
                 version: 1,
                 created: new Date().toISOString(),
@@ -220,8 +230,8 @@ export class BackupService {
 
     /** On Mondays, copy today's daily backup to a weekly backup file. */
     private async _promoteWeekly(dir: vscode.Uri, today: string): Promise<void> {
-        // getDay() returns 1 for Monday
-        if (new Date(today).getDay() !== 1) { return; }
+        // `today` is a UTC date: use the UTC weekday (1 = Monday)
+        if (new Date(today).getUTCDay() !== 1) { return; }
 
         const src = vscode.Uri.joinPath(dir, `daily-${today}.json`);
         const dst = vscode.Uri.joinPath(dir, `weekly-${today}.json`);

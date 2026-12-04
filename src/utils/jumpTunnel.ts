@@ -1,8 +1,10 @@
 import * as fs from 'fs';
+import * as vscode from 'vscode';
 import { Client, ConnectConfig } from 'ssh2';
 import { JumpHostConfig } from '../types/connection';
 import { agentNotFoundMessage, readPrivateKeySync } from './privateKeyLoader';
 import { expandUserPath, resolveAgentPath } from './keyPath';
+import { hostKeyMismatchError, preferKnownHostKeyAlgorithms, verifyHostKey } from '../services/hostKeyStore';
 
 export interface JumpSocket {
     /** The forwarded stream to use as ssh2 ConnectConfig.sock for the target connection */
@@ -31,13 +33,26 @@ export async function createJumpSocket(
     targetPort: number
 ): Promise<JumpSocket> {
     const jumpClient = new Client();
+    let hostKeyMismatch = false;
+    const jumpLabel = vscode.l10n.t('jump host');
 
     const connectConfig: ConnectConfig = {
         host: jumpConfig.host,
         port: jumpConfig.port,
         username: jumpConfig.username,
         readyTimeout: 30000,
+        hostVerifier: (key: Buffer, verify: (valid: boolean) => void) => {
+            verifyHostKey(jumpConfig.host, jumpConfig.port, key, jumpLabel, () => { hostKeyMismatch = true; }, {
+                offered: connectConfig.algorithms?.serverHostKey as string[] | undefined,
+            }).then(verify, () => verify(true));
+        },
     };
+
+    // Negotiate an already known host key type first (see hostKeyStore).
+    const hostKeyOrder = preferKnownHostKeyAlgorithms(jumpConfig.host, jumpConfig.port);
+    if (hostKeyOrder) {
+        connectConfig.algorithms = { serverHostKey: hostKeyOrder } as ConnectConfig['algorithms'];
+    }
 
     // Configure jump host authentication
     switch (jumpConfig.authMethod) {
@@ -97,7 +112,7 @@ export async function createJumpSocket(
 
         jumpClient.once('error', (err) => {
             clearTimeout(timeout);
-            reject(err);
+            reject(hostKeyMismatch ? hostKeyMismatchError(jumpConfig.host, jumpConfig.port, jumpLabel) : err);
         });
 
         jumpClient.connect(connectConfig);

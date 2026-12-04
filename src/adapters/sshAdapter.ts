@@ -12,6 +12,7 @@ import { agentNotFoundMessage, readPrivateKeySync } from '../utils/privateKeyLoa
 import { expandUserPath, resolveAgentPath } from '../utils/keyPath';
 import { buildSsh2Algorithms } from '../utils/sshAlgorithms';
 import { formatAlgorithmProblems } from '../utils/sshAlgorithmMessages';
+import { hostKeyMismatchError, preferKnownHostKeyAlgorithms, verifyHostKey } from '../services/hostKeyStore';
 
 /**
  * SSH/SFTP adapter using the ssh2 library.
@@ -53,9 +54,16 @@ export class SshAdapter implements RemoteAdapter {
         const start = Date.now();
         this._logPerf('connect start');
 
+        if (this._config.proxy && this._config.jumpHost) {
+            // The jump host is dialled directly, so honouring both would
+            // silently bypass the proxy.
+            throw new Error(vscode.l10n.t('A proxy and a jump host cannot be used together. Remove one of them in the connection settings.'));
+        }
+
         const client = new Client();
         this._client = client;
 
+        let hostKeyMismatch = false;
         const connectConfig: ConnectConfig = {
             host: this._config.host,
             port: this._config.port,
@@ -64,7 +72,15 @@ export class SshAdapter implements RemoteAdapter {
                 ? this._config.keepaliveInterval * 1000
                 : 10000,
             keepaliveCountMax: 3,
-            readyTimeout: 30000,
+            // The timer keeps running while a keyboard-interactive prompt is
+            // open, so give the user time to answer it.
+            readyTimeout: this._config.authMethod === 'keyboard-interactive' ? 300000 : 30000,
+            hostVerifier: (key: Buffer, verify: (valid: boolean) => void) => {
+                verifyHostKey(this._config.host, this._config.port, key, this._config.name, () => { hostKeyMismatch = true; }, {
+                    viaProxy: !!this._config.proxy,
+                    offered: connectConfig.algorithms?.serverHostKey as string[] | undefined,
+                }).then(verify, () => verify(true));
+            },
         };
 
         if (this._config.algorithms) {
@@ -77,6 +93,15 @@ export class SshAdapter implements RemoteAdapter {
                 // only accept ssh2's literal algorithm-name unions.
                 connectConfig.algorithms = algorithms as ConnectConfig['algorithms'];
             }
+        }
+
+        // Negotiate an already known host key type first (see hostKeyStore).
+        const hostKeyOrder = preferKnownHostKeyAlgorithms(this._config.host, this._config.port, {
+            configured: connectConfig.algorithms?.serverHostKey as string[] | undefined,
+            viaProxy: !!this._config.proxy,
+        });
+        if (hostKeyOrder) {
+            connectConfig.algorithms = { ...connectConfig.algorithms, serverHostKey: hostKeyOrder } as ConnectConfig['algorithms'];
         }
 
         // Configure authentication
@@ -212,6 +237,23 @@ export class SshAdapter implements RemoteAdapter {
                         return;
                     }
                     this._sftp = sftp;
+                    // A dead SFTP subsystem (or a fatal protocol error) must not
+                    // leave the adapter looking connected, nor throw uncaught.
+                    const onSftpGone = (reason: string): void => {
+                        this._logPerf(`sftp channel ${reason}`);
+                        if (this._sftp !== sftp) {
+                            return;
+                        }
+                        markDisconnected();
+                        try {
+                            client.end();
+                        } catch {
+                            // Already closed
+                        }
+                    };
+                    sftp.on('error', (sftpErr: Error) => onSftpGone(`error: ${this._perf?.formatError(sftpErr) ?? String(sftpErr)}`));
+                    sftp.on('close', () => onSftpGone('closed'));
+                    sftp.on('end', () => onSftpGone('ended'));
                     this._logPerf(`connect complete (${Date.now() - start}ms)`);
                     settleResolve();
                 });
@@ -221,7 +263,9 @@ export class SshAdapter implements RemoteAdapter {
                 this._connected = false;
                 this._sftp = null;
                 this._logPerf(`connect failed after ${Date.now() - start}ms: ${this._perf?.formatError(err) ?? String(err)}`);
-                settleReject(err);
+                settleReject(hostKeyMismatch
+                    ? hostKeyMismatchError(this._config.host, this._config.port, this._config.name)
+                    : err);
             });
 
             // 'error' and 'end' can precede 'close'; whichever comes first
@@ -279,6 +323,7 @@ export class SshAdapter implements RemoteAdapter {
                     mtime: (stats.mtime || 0) * 1000,
                     size: stats.size,
                     permissions: this._mapPermissions(stats),
+                    mode: stats.mode !== undefined ? (stats.mode & 0o7777) : undefined,
                 });
             });
         });
@@ -314,17 +359,41 @@ export class SshAdapter implements RemoteAdapter {
                     return;
                 }
                 this._logPerf(`readDirectory ${remotePath} complete (${Date.now() - start}ms, ${list.length} raw entries)`);
-                resolve(
-                    list.map((entry) => ({
+                // readdir attributes are lstat-style: a symlink never reports
+                // its target's type. Resolve the targets so links to
+                // directories can be expanded (a broken link stays a file).
+                Promise.all(list.map(async (entry) => {
+                    let type = this._mapFileType(entry.attrs);
+                    if ((type & vscode.FileType.SymbolicLink) !== 0) {
+                        type = await this._resolveSymlinkType(sftp, `${remotePath.replace(/\/+$/, '')}/${entry.filename}`, type);
+                    }
+                    return {
                         name: entry.filename,
-                        type: this._mapFileType(entry.attrs),
+                        type,
                         size: entry.attrs.size,
                         mtime: (entry.attrs.mtime || 0) * 1000,
                         ctime: (entry.attrs.mtime || 0) * 1000,
                         permissions: this._mapPermissions(entry.attrs),
-                    }))
-                );
+                        mode: entry.attrs.mode !== undefined ? (entry.attrs.mode & 0o7777) : undefined,
+                    };
+                })).then(resolve, reject);
             });
+        });
+    }
+
+    private _resolveSymlinkType(sftp: SFTPWrapper, fullPath: string, fallback: vscode.FileType): Promise<vscode.FileType> {
+        return new Promise((resolve) => {
+            try {
+                sftp.stat(fullPath, (err, target) => {
+                    if (err || !target) {
+                        resolve(fallback);
+                        return;
+                    }
+                    resolve(vscode.FileType.SymbolicLink | (target.isDirectory() ? vscode.FileType.Directory : vscode.FileType.File));
+                });
+            } catch {
+                resolve(fallback);
+            }
         });
     }
 
@@ -431,18 +500,36 @@ export class SshAdapter implements RemoteAdapter {
 
     async delete(remotePath: string, options: { recursive: boolean }): Promise<void> {
         const sftp = this._requireSftp();
-        const stats = await this.stat(remotePath);
+        // lstat: classify the entry itself, so a (possibly dangling) symlink
+        // is unlinked rather than followed.
+        const lstats = await new Promise<{ isDirectory: () => boolean; isSymbolicLink: () => boolean }>((resolve, reject) => {
+            sftp.lstat(remotePath, (err, s) => err ? reject(this._mapSftpError(err, remotePath)) : resolve(s));
+        });
 
-        if (stats.type === vscode.FileType.Directory) {
+        if (lstats.isDirectory() && !lstats.isSymbolicLink()) {
             if (options.recursive) {
-                // Use rm -rf via exec for efficiency instead of walking the tree via SFTP
+                // Use rm -rf via exec for efficiency instead of walking the tree via SFTP;
+                // fall back to SFTP when the server cannot run commands.
+                let viaSftp = !this.supportsExec;
                 if (this.supportsExec) {
                     const os = this._config.os ?? 'linux';
-                    const result = await this.exec(shell.rmRecursive(remotePath, os));
-                    if (result.exitCode !== 0) {
-                        throw new Error(result.stderr || vscode.l10n.t('Failed to delete directory'));
+                    let result: ExecResult | undefined;
+                    try {
+                        result = await this.exec(shell.rmRecursive(remotePath, os));
+                    } catch (err) {
+                        if (!this._isExecRejection(err)) {
+                            throw err;
+                        }
+                        viaSftp = true;
                     }
-                } else {
+                    if (result && result.exitCode !== 0) {
+                        if (!this._execUnavailable(result)) {
+                            throw new Error(result.stderr || vscode.l10n.t('Failed to delete directory'));
+                        }
+                        viaSftp = true;
+                    }
+                }
+                if (viaSftp) {
                     await this._deleteRecursive(remotePath);
                 }
             } else {
@@ -536,7 +623,21 @@ export class SshAdapter implements RemoteAdapter {
         // which preserves mode, ownership, and timestamps on POSIX systems.
         // PowerShell's Copy-Item preserves attributes by default on Windows.
         const cmd = shell.copyCmd(src, dst, recursive, os);
-        const result = await this.exec(cmd);
+        let result: ExecResult;
+        try {
+            result = await this.exec(cmd);
+        } catch (err) {
+            if (!this._isExecRejection(err)) {
+                throw err;
+            }
+            // The server refused to run commands (SFTP-only account).
+            await this._copyViaSftp(src, dst, recursive);
+            return;
+        }
+        if (result.exitCode !== 0 && this._execUnavailable(result)) {
+            await this._copyViaSftp(src, dst, recursive);
+            return;
+        }
         if (result.exitCode !== 0) {
             const detail = (result.stderr || result.stdout).trim();
             throw new Error(
@@ -627,11 +728,26 @@ export class SshAdapter implements RemoteAdapter {
                 stream.stderr.on('data', (data: Buffer) => {
                     stderr.push(data);
                 });
-                stream.on('close', (code: number) => {
+                stream.on('close', (code: number | null | undefined, signal?: string) => {
+                    const err = Buffer.concat(stderr).toString('utf8');
+                    if (code === undefined && !signal) {
+                        // Closed without an exit status. If the transport is
+                        // gone, never report that as success. Some restricted
+                        // servers just close the channel without one while the
+                        // connection is healthy: that is a plain failure.
+                        const sock = (client as unknown as { _sock?: { destroyed?: boolean } })._sock;
+                        if (!this._connected || sock?.destroyed) {
+                            this._markDisconnectedAfterTransportLoss();
+                            reject(new RemoteConnectionLostError(vscode.l10n.t('SSH connection lost while running a command')));
+                            return;
+                        }
+                        resolve({ stdout: Buffer.concat(stdout).toString('utf8'), stderr: err, exitCode: 1 });
+                        return;
+                    }
                     resolve({
                         stdout: Buffer.concat(stdout).toString('utf8'),
-                        stderr: Buffer.concat(stderr).toString('utf8'),
-                        exitCode: code ?? 0,
+                        stderr: code === null && signal ? `${err}${err && !err.endsWith('\n') ? '\n' : ''}Terminated by signal ${signal}` : err,
+                        exitCode: code ?? 1,
                     });
                 });
                 stream.on('error', (err: Error) => {
@@ -657,7 +773,7 @@ export class SshAdapter implements RemoteAdapter {
         onStdout: (chunk: Buffer) => void,
         options: ExecStreamOptions = {}
     ): Promise<ExecStreamResult> {
-        const { token, stdin, maxStderrBytes = 64 * 1024 } = options;
+        const { token, stdin, closeStdin, maxStderrBytes = 64 * 1024 } = options;
         const client = this._requireClient();
         return new Promise((resolve, reject) => {
             if (token?.isCancellationRequested) {
@@ -701,6 +817,13 @@ export class SshAdapter implements RemoteAdapter {
                     cancel();
                 } else if (stdin !== undefined) {
                     stream.write(stdin);
+                }
+                if (closeStdin && !cancelled) {
+                    try {
+                        stream.end();
+                    } catch {
+                        // Channel already closed
+                    }
                 }
 
                 stream.on('data', (data: Buffer) => {
@@ -855,6 +978,44 @@ export class SshAdapter implements RemoteAdapter {
             return true;
         } catch {
             return false;
+        }
+    }
+
+    /** True when exec itself was refused/unavailable rather than the command failing. */
+    private _execUnavailable(result: ExecResult): boolean {
+        return result.exitCode === 127 || (!result.stderr.trim() && !result.stdout.trim());
+    }
+
+    /** True for a channel-open failure from client.exec (as opposed to a transport or FS error). */
+    private _isExecRejection(err: unknown): boolean {
+        return err instanceof Error && !(err instanceof vscode.FileSystemError) && !(err instanceof RemoteConnectionLostError);
+    }
+
+    private async _copyViaSftp(src: string, dst: string, recursive: boolean, depth: number = 0): Promise<void> {
+        if (depth > 32) {
+            throw new Error(vscode.l10n.t('Recursion depth exceeded while copying {0}', src));
+        }
+        if (!recursive) {
+            const mode = await this.getUnixMode(src);
+            const content = await this.readFile(src);
+            await this.writeFile(dst, content, { create: true, overwrite: true });
+            if (mode !== undefined) {
+                await this.chmod(dst, mode).catch(() => { /* best-effort */ });
+            }
+            return;
+        }
+        await this.mkdir(dst);
+        for (const entry of await this.readDirectory(src)) {
+            const from = `${src.replace(/\/+$/, '')}/${entry.name}`;
+            const to = `${dst.replace(/\/+$/, '')}/${entry.name}`;
+            const isLink = (entry.type & vscode.FileType.SymbolicLink) !== 0;
+            if ((entry.type & vscode.FileType.Directory) !== 0) {
+                if (!isLink) {
+                    await this._copyViaSftp(from, to, true, depth + 1);
+                }
+            } else {
+                await this._copyViaSftp(from, to, false, depth + 1);
+            }
         }
     }
 

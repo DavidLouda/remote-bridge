@@ -50,13 +50,13 @@
   "command.filterConnections.title": "Hľadať pripojenia",
   "command.changePermissions.title": "Zmeniť oprávnenia",
 
-  "submenu.import.label": "Import",
 
   "config.cache.ttl.description": "Doba platnosti záznamov adresárov a atribútov súborov v cache (v sekundách)",
   "config.cache.maxSize.description": "Maximálna veľkosť cache obsahu súborov (v MB)",
   "config.pool.idleTimeout.description": "Čas v minútach pred uzavretím neaktívnych pripojení",
   "config.pool.maxConnections.description": "Maximálny počet súčasných pripojení",
   "config.security.syncConnections.description": "(Beta) Zahrnie heslá do šifrovaného úložiska, aby sa pripojenia (vrátane hesiel) synchronizovali napriec zariadeniami cez VS Code Settings Sync. Vyžaduje aktivé hlavné heslo. Na všetkých zariadeniach musí byť nastavené rovnaké hlavné heslo. Upozornenie: Táto funkcia nemusí fungovať spoloľivo vo všetkých scenaroch a závisí od aktivíty a správneho fungovania synchronizácie VS Code.",
+  "config.security.hostKeyVerification.description": "**Overenie hostiteľského kľúča** pre pripojenia SSH vrátane jump hostov. `tofu` (predvolené): dôvera pri prvom použití — odtlačok hostiteľského kľúča servera sa pri prvom pripojení ticho zapamätá. Ak známy server neskôr predloží iný kľúč, pripojenie sa odmietne a vo varovaní môžete zvoliť **Dôverovať novému kľúču** (očakávané po preinštalovaní servera, inak to môže znamenať útok typu man-in-the-middle). Odtlačky sa ukladajú len na tomto počítači; loopback adresy (`localhost`, `127.x.x.x`, `::1`) sa nekontrolujú, ak sa k nim nepripájate cez proxy. `off`: hostiteľské kľúče sa neoverujú (správanie pred verziou 3.7).",
   "config.watch.pollInterval.description": "Interval dotazovania pre sledovače súborového systému (v sekundách)",
   "config.watch.largeDirThreshold.description": "Počet položiek adresára, nad ktorým sledovač dotazuje 4× menej často, aby znížil využitie CPU a šírky pásma pri veľkých zoznamoch",
   "config.workspace.connectBehavior.description": "Čo príkaz Pripojiť urobí s priečinkom servera, keď aktuálne okno nie je pracovný priestor Remote Bridge.",
@@ -65,6 +65,7 @@
   "config.search.maxResults.description": "Maximálny počet zhôd, ktoré hľadanie na serveri (Hľadať vo vzdialených súboroch) zobrazí, kým skončí.",
   "config.files.temporaryWritePermission.description": "Keď je povolené, rozšírenie pred uložením dočasne pridá právo zápisu k vzdáleným súborom len na čítanie a potom obnoví pôvodné oprávnenia. Podporované pre SSH/SFTP a FTP/FTPS.",
 
+  "chat.participant.description": "Práca so vzdialenými servermi — čítanie súborov, vyhľadávanie a spúšťanie príkazov (SSH/SFTP/FTP)",
   "chat.command.connect.description": "Pripojiť sa k vzdialenému serveru podľa názvu",
   "chat.command.ls.description": "Zobraziť súbory na vzdialenom serveri",
   "chat.command.status.description": "Zobraziť stav pripojenia",

@@ -22,6 +22,12 @@ export class CacheService {
     private _contentTtlMs: number;
     private _debugEnabled = false;
 
+    // Upper bounds for the metadata caches (expired entries are otherwise only
+    // dropped lazily when the same key is read again).
+    private static readonly MAX_STAT_ENTRIES = 20000;
+    private static readonly MAX_DIR_ENTRIES = 2000;
+    private static readonly MAX_NOTFOUND_ENTRIES = 5000;
+
     constructor(
         statTtlSeconds = 30,
         contentTtlSeconds = 10,
@@ -57,6 +63,7 @@ export class CacheService {
             expiresAt: Date.now() + this._statTtlMs,
             size: 0,
         });
+        this._prune(this._statCache, CacheService.MAX_STAT_ENTRIES);
     }
 
     getNotFound(key: string): boolean {
@@ -72,6 +79,7 @@ export class CacheService {
             expiresAt: Date.now() + this._statTtlMs,
             size: 0,
         });
+        this._prune(this._notFoundCache, CacheService.MAX_NOTFOUND_ENTRIES);
     }
 
     // ─── Content Cache ──────────────────────────────────────────────
@@ -81,6 +89,19 @@ export class CacheService {
     }
 
     setContent(key: string, content: Uint8Array): void {
+        // Replacing an entry must release its size first, otherwise the running
+        // total drifts upwards.
+        this._evictContent(key);
+
+        // Don't cache if single entry exceeds max size. Checked before the
+        // eviction loop so an oversized file does not flush the whole cache.
+        if (content.byteLength > this._maxContentSizeBytes) {
+            if (this._debugEnabled) {
+                console.warn(`[RemoteBridge] Cache: file content (${content.byteLength} B) exceeds max cache size (${this._maxContentSizeBytes} B) — skipping cache`);
+            }
+            return;
+        }
+
         // Evict oldest entries if we exceed max size.
         // NOTE: We rely on Map insertion order, which is a proxy for
         // `expiresAt` because every content entry uses the same TTL
@@ -94,14 +115,6 @@ export class CacheService {
             if (oldestKey !== undefined) {
                 this._evictContent(oldestKey);
             }
-        }
-
-        // Don't cache if single entry exceeds max size
-        if (content.byteLength > this._maxContentSizeBytes) {
-            if (this._debugEnabled) {
-                console.warn(`[RemoteBridge] Cache: file content (${content.byteLength} B) exceeds max cache size (${this._maxContentSizeBytes} B) — skipping cache`);
-            }
-            return;
         }
 
         this._contentCache.set(key, {
@@ -126,6 +139,7 @@ export class CacheService {
             expiresAt: Date.now() + this._statTtlMs,
             size: 0,
         });
+        this._prune(this._dirCache, CacheService.MAX_DIR_ENTRIES);
     }
 
     // ─── Invalidation ───────────────────────────────────────────────
@@ -145,6 +159,40 @@ export class CacheService {
         const parentPath = getParentPath(normalizedPath);
         const parentKey = this._makeKey(connectionId, parentPath);
         this._dirCache.delete(parentKey);
+
+        this._invalidateAncestors(connectionId, normalizedPath);
+    }
+
+    /**
+     * Invalidate a path and everything below it (used for delete and rename of
+     * directories, where descendants cached under the old/new path are stale).
+     */
+    invalidateSubtree(connectionId: string, remotePath: string): void {
+        this.invalidatePath(connectionId, remotePath);
+
+        const normalizedPath = normalizeRemotePath(remotePath);
+        const base = this._makeKey(connectionId, normalizedPath);
+        const prefix = normalizedPath === '/' ? base : `${base}/`;
+        for (const key of Array.from(this._statCache.keys())) {
+            if (key.startsWith(prefix)) {
+                this._statCache.delete(key);
+            }
+        }
+        for (const key of Array.from(this._contentCache.keys())) {
+            if (key.startsWith(prefix)) {
+                this._evictContent(key);
+            }
+        }
+        for (const key of Array.from(this._dirCache.keys())) {
+            if (key.startsWith(prefix)) {
+                this._dirCache.delete(key);
+            }
+        }
+        for (const key of Array.from(this._notFoundCache.keys())) {
+            if (key.startsWith(prefix)) {
+                this._notFoundCache.delete(key);
+            }
+        }
     }
 
     /**
@@ -204,10 +252,57 @@ export class CacheService {
             return undefined;
         }
         if (Date.now() > entry.expiresAt) {
-            cache.delete(key);
+            if ((cache as unknown) === this._contentCache) {
+                // Keep the content size accounting in sync.
+                this._evictContent(key);
+            } else {
+                cache.delete(key);
+            }
             return undefined;
         }
         return entry.value;
+    }
+
+    /**
+     * When a path was created (possibly together with missing parents), cached
+     * not-found markers of its ancestors and cached listings that lack the
+     * next path segment are stale.
+     */
+    private _invalidateAncestors(connectionId: string, normalizedPath: string): void {
+        const segments = normalizedPath.split('/').filter(Boolean);
+        let currentPath = '/';
+        for (let i = 0; i < segments.length; i++) {
+            const key = this._makeKey(connectionId, currentPath);
+            this._notFoundCache.delete(key);
+            const entry = this._dirCache.get(key);
+            if (entry && !entry.value.some(([name]) => name === segments[i])) {
+                this._dirCache.delete(key);
+            }
+            currentPath = currentPath === '/' ? `/${segments[i]}` : `${currentPath}/${segments[i]}`;
+        }
+    }
+
+    /**
+     * Bound a metadata cache: once over the limit, drop expired entries and then
+     * the oldest ones (Map insertion order) down to ~90% of the limit.
+     */
+    private _prune<T>(cache: Map<string, CacheEntry<T>>, maxEntries: number): void {
+        if (cache.size <= maxEntries) {
+            return;
+        }
+        const now = Date.now();
+        for (const [key, entry] of cache) {
+            if (now > entry.expiresAt) {
+                cache.delete(key);
+            }
+        }
+        const target = Math.floor(maxEntries * 0.9);
+        for (const key of cache.keys()) {
+            if (cache.size <= target) {
+                break;
+            }
+            cache.delete(key);
+        }
     }
 
     private _evictContent(key: string): void {

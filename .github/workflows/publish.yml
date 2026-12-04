@@ -25,7 +25,7 @@ jobs:
 
       - name: Build
         id: build
-        run: npm run build
+        run: node esbuild.mjs --production
 
       - name: Publish to VS Code Marketplace
         run: npx @vscode/vsce publish --no-dependencies

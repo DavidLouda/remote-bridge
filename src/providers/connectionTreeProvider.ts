@@ -97,7 +97,11 @@ export class ConnectionTreeProvider
         this._disposables.push(
             this._connectionManager.onDidChange(() => this.refresh()),
             this._pool.onDidChangeStatus(() => this.refresh()),
-            this._encryptionService.onDidLock(() => this.clearFilter()),
+            this._encryptionService.onDidLock(() => {
+                // Always refresh: getChildren() returns nothing while locked.
+                this._filterQuery = '';
+                this.refresh();
+            }),
             this._encryptionService.onDidUnlock(() => this.refresh())
         );
     }
@@ -203,8 +207,14 @@ export class ConnectionTreeProvider
         }
 
         const items = transferItem.value as Array<{ type: string; id: string }>;
+        // Dropping on a folder moves into it; dropping on a connection keeps
+        // the dragged items in that connection's folder; empty space = root.
         const targetFolderId =
-            target?.type === 'folder' ? target.folder.id : undefined;
+            target?.type === 'folder'
+                ? target.folder.id
+                : target?.type === 'connection'
+                    ? target.connection.folderId
+                    : undefined;
 
         // Defensive validation: drop payloads come from the tree view and are
         // already trusted, but a malformed transferItem (or a future external

@@ -86,7 +86,18 @@ function createHttpConnectSocket(
             timeout: 15000,
         });
 
-        req.on('connect', (_res, socket) => {
+        req.on('connect', (res, socket) => {
+            if (res.statusCode !== 200) {
+                socket.destroy();
+                reject(new Error(`HTTP CONNECT proxy refused the tunnel: ${res.statusCode ?? ''} ${res.statusMessage ?? ''}`.trim()));
+                return;
+            }
+            // The tunnel is established: drop the request-phase idle timeout
+            // and error handling so they cannot tear down the live socket.
+            socket.setTimeout(0);
+            req.removeAllListeners('timeout');
+            req.removeAllListeners('error');
+            req.on('error', () => undefined);
             resolve(socket as net.Socket);
         });
 

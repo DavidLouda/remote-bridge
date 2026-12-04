@@ -4,11 +4,13 @@ import { ConnectionPool } from '../services/connectionPool';
 import { ConnectionManager } from '../services/connectionManager';
 import { CacheService } from '../services/cacheService';
 import { PerfLogger } from '../services/perfLogger';
-import { buildRemoteUri, getParentPath, normalizeRemotePath, parseRemoteUri } from '../utils/uriParser';
-import { ConnectionStatus } from '../types/connection';
+import { buildRemoteUri, getParentPath, joinRemotePath, normalizeRemotePath, parseRemoteUri } from '../utils/uriParser';
+import { ConnectionStatus, RemoteFileInfo } from '../types/connection';
 
 const WATCH_SKIP_BACKOFF_MS = 60_000;
 const WATCH_PROBE_SKIP_BACKOFF_MS = 5 * 60_000;
+
+const MAX_MUTATION_VERSION_ENTRIES = 5000;
 
 const WATCH_PROBE_BASENAMES = new Set([
     'pom.xml',
@@ -89,12 +91,7 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         const existing = this._watchers.get(key);
         if (existing) {
             existing.refCount++;
-            return new vscode.Disposable(() => {
-                existing.refCount--;
-                if (existing.refCount <= 0) {
-                    existing.dispose();
-                }
-            });
+            return this._createWatchHandle(existing);
         }
 
         const basePollInterval = vscode.workspace
@@ -113,6 +110,10 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
             : basePollInterval;
 
         let lastSnapshot = new Map<string, number>();
+        // The first successful listing only establishes the baseline; entries
+        // that already exist are not reported as created.
+        let hasBaseline = false;
+        let polling = false;
         let watchMode: 'unknown' | 'directory' | 'skip' = 'unknown';
         let nextResolveAt = 0;
         // Backoff timer for very large directories: when entries.length exceeds
@@ -122,6 +123,11 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         let largeDirWarned = false;
 
         const interval = setInterval(async () => {
+            // Skip the tick while the previous one (slow link, huge directory) is still running.
+            if (polling) {
+                return;
+            }
+            polling = true;
             try {
                 const { connectionId, remotePath } = parseRemoteUri(uri);
                 const cacheKey = this._cache.makeKey(connectionId, remotePath);
@@ -136,6 +142,8 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                     return;
                 }
 
+                // Polling an open folder keeps its connection alive (as in 3.6.0),
+                // so an open remote workspace is not dropped by the idle timeout.
                 const adapter = this._pool.getConnectedAdapter(connectionId);
                 if (!adapter) {
                     return;
@@ -203,12 +211,13 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                 const changes: vscode.FileChangeEvent[] = [];
 
                 for (const entry of entries) {
-                    const entryUri = vscode.Uri.parse(
-                        `remote-bridge://${connectionId}${remotePath === '/' ? '' : remotePath}/${entry.name}`
-                    );
+                    const entryUri = buildRemoteUri(connectionId, joinRemotePath(remotePath, entry.name));
                     currentSnapshot.set(entry.name, entry.mtime);
 
                     const prevMtime = lastSnapshot.get(entry.name);
+                    if (!hasBaseline) {
+                        continue;
+                    }
                     if (prevMtime === undefined) {
                         changes.push({ type: vscode.FileChangeType.Created, uri: entryUri });
                     } else if (prevMtime !== entry.mtime) {
@@ -219,9 +228,7 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                 // Check for deleted entries
                 for (const [name] of lastSnapshot) {
                     if (!currentSnapshot.has(name)) {
-                        const entryUri = vscode.Uri.parse(
-                            `remote-bridge://${connectionId}${remotePath === '/' ? '' : remotePath}/${name}`
-                        );
+                        const entryUri = buildRemoteUri(connectionId, joinRemotePath(remotePath, name));
                         changes.push({ type: vscode.FileChangeType.Deleted, uri: entryUri });
                     }
                 }
@@ -230,7 +237,11 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                     // Invalidate stale content/stat cache for changed paths.
                     for (const change of changes) {
                         const parsed = parseRemoteUri(change.uri);
-                        this._cache.invalidatePath(parsed.connectionId, parsed.remotePath);
+                        if (change.type === vscode.FileChangeType.Deleted) {
+                            this._cache.invalidateSubtree(parsed.connectionId, parsed.remotePath);
+                        } else {
+                            this._cache.invalidatePath(parsed.connectionId, parsed.remotePath);
+                        }
                     }
                 }
 
@@ -245,25 +256,64 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
 
                 this._cacheDirectoryEntries(connectionId, remotePath, cacheKey, entries);
                 lastSnapshot = currentSnapshot;
+                hasBaseline = true;
 
                 if (changes.length > 0) {
                     this._onDidChangeFile.fire(changes);
                 }
-            } catch {
-                watchMode = 'unknown';
-                nextResolveAt = Date.now() + this._getWatchSkipBackoffMs(parseRemoteUri(uri).remotePath);
+            } catch (err) {
+                // A transient error on an already confirmed directory must not
+                // stop polling it; unresolved paths, and directories that are gone
+                // or unreadable, go back to the backoff.
+                const gone = err instanceof vscode.FileSystemError
+                    && (err.code === 'FileNotFound' || err.code === 'NoPermissions' || err.code === 'FileNotADirectory');
+                if (watchMode !== 'directory' || gone) {
+                    watchMode = 'unknown';
+                    nextResolveAt = Date.now() + this._getWatchSkipBackoffMs(parseRemoteUri(uri).remotePath);
+                    if (gone) {
+                        hasBaseline = false;
+                        lastSnapshot = new Map();
+                    }
+                }
                 // Ignore polling errors silently
+            } finally {
+                polling = false;
             }
         }, pollInterval);
 
-        const disposeFn = () => {
-            clearInterval(interval);
-            this._watchers.delete(key);
+        const entry: { interval: ReturnType<typeof setInterval>; refCount: number; disposed: boolean; dispose: () => void } = {
+            interval,
+            refCount: 1,
+            disposed: false,
+            dispose: () => {
+                // Idempotent; only removes the map entry if it is still this watcher's.
+                if (entry.disposed) {
+                    return;
+                }
+                entry.disposed = true;
+                clearInterval(interval);
+                if (this._watchers.get(key) === entry) {
+                    this._watchers.delete(key);
+                }
+            },
         };
+        this._watchers.set(key, entry);
 
-        this._watchers.set(key, { interval, dispose: disposeFn, refCount: 1 });
+        return this._createWatchHandle(entry);
+    }
 
-        return new vscode.Disposable(disposeFn);
+    private _createWatchHandle(entry: { dispose: () => void; refCount: number }): vscode.Disposable {
+        let released = false;
+        return new vscode.Disposable(() => {
+            if (released) {
+                return;
+            }
+            released = true;
+            entry.refCount--;
+            if (entry.refCount <= 0) {
+                entry.dispose();
+            }
+        });
     }
 
     async stat(uri: vscode.Uri): Promise<vscode.FileStat> {
@@ -289,7 +339,9 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
             return pending;
         }
 
-        const request = (async () => {
+        let request!: Promise<vscode.FileStat>;
+        request = (async () => {
+            const versionAtStart = this._getMutationVersion(cacheKey);
             try {
                 await this._awaitProbeContext(connectionId, remotePath, cacheKey);
                 if (this._cache.getNotFound(cacheKey)) {
@@ -304,17 +356,22 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                     (adapter) => adapter.stat(remotePath, { source: 'user' })
                 );
 
-                this._cache.setStat(cacheKey, stat);
+                // Do not cache a result that raced with a mutation of this path.
+                if (this._getMutationVersion(cacheKey) === versionAtStart) {
+                    this._cache.setStat(cacheKey, stat);
+                }
                 this._logPerf(connectionId, `fsp stat ${remotePath} -> cache miss, adapter ${Date.now() - adapterStart}ms, total ${Date.now() - start}ms`);
                 return stat;
             } catch (err) {
-                if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') {
+                if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound' && this._getMutationVersion(cacheKey) === versionAtStart) {
                     this._cache.setNotFound(cacheKey);
                 }
                 this._logPerf(connectionId, `fsp stat ${remotePath} -> failed after ${Date.now() - start}ms: ${this._perf?.formatError(err) ?? String(err)}`);
                 throw err;
             } finally {
-                this._pendingStats.delete(cacheKey);
+                if (this._pendingStats.get(cacheKey) === request) {
+                    this._pendingStats.delete(cacheKey);
+                }
             }
         })();
 
@@ -350,7 +407,9 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
             return pending;
         }
 
-        const request = (async () => {
+        let request!: Promise<Uint8Array>;
+        request = (async () => {
+            const versionAtStart = this._getMutationVersion(cacheKey);
             try {
                 await this._awaitProbeContext(connectionId, remotePath, cacheKey);
                 if (this._cache.getNotFound(cacheKey)) {
@@ -366,15 +425,20 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                 );
                 this._logPerf(connectionId, `fsp readFile ${remotePath} -> adapter (${Date.now() - adapterStart}ms, ${content.byteLength}B), total ${Date.now() - start}ms`);
 
-                this._cache.setContent(cacheKey, content);
+                // Do not cache content that raced with a write/delete of this path.
+                if (this._getMutationVersion(cacheKey) === versionAtStart) {
+                    this._cache.setContent(cacheKey, content);
+                }
                 return content;
             } catch (err) {
-                if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') {
+                if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound' && this._getMutationVersion(cacheKey) === versionAtStart) {
                     this._cache.setNotFound(cacheKey);
                 }
                 throw err;
             } finally {
-                this._pendingFiles.delete(cacheKey);
+                if (this._pendingFiles.get(cacheKey) === request) {
+                    this._pendingFiles.delete(cacheKey);
+                }
             }
         })();
 
@@ -390,7 +454,23 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         const { connectionId, remotePath } = parseRemoteUri(uri);
         this._recordMutation(connectionId, remotePath);
 
+        let existed = true;
         await this._retryOnConnectionLost(connectionId, `writeFile ${remotePath}`, async (adapter) => {
+            if (options.create) {
+                // Learn whether the target exists so a new file is reported as Created.
+                const cachedStat = this._cache.getStat(this._cache.makeKey(connectionId, remotePath));
+                if (cachedStat) {
+                    existed = true;
+                } else {
+                    try {
+                        await adapter.stat(remotePath, { source: 'user' });
+                        existed = true;
+                    } catch (err) {
+                        existed = !(err instanceof vscode.FileSystemError && err.code === 'FileNotFound');
+                    }
+                }
+            }
+
             // Best-effort: ensure the parent directory exists when creating a new file.
             // VS Code editors often save to paths whose parent directory was created
             // separately or doesn't yet exist (e.g. "Save As..." into a fresh subfolder).
@@ -412,13 +492,21 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
             await adapter.writeFile(remotePath, content, options);
         });
 
-        // Invalidate cache (file + parent directory listing)
+        // Invalidate cache (file + parent directory listing + stale ancestors)
+        this._recordMutation(connectionId, remotePath);
         this._cache.invalidatePath(connectionId, remotePath);
 
         // Notify change
-        this._onDidChangeFile.fire([
-            { type: vscode.FileChangeType.Changed, uri },
-        ]);
+        if (existed) {
+            this._onDidChangeFile.fire([
+                { type: vscode.FileChangeType.Changed, uri },
+            ]);
+        } else {
+            this._onDidChangeFile.fire([
+                { type: vscode.FileChangeType.Created, uri },
+                { type: vscode.FileChangeType.Changed, uri: buildRemoteUri(connectionId, getParentPath(remotePath)) },
+            ]);
+        }
     }
 
     async delete(uri: vscode.Uri, options: { recursive: boolean }): Promise<void> {
@@ -431,8 +519,9 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
             (adapter) => adapter.delete(remotePath, options)
         );
 
-        // Invalidate cache
-        this._cache.invalidatePath(connectionId, remotePath);
+        // Invalidate cache (including anything cached below a deleted directory)
+        this._recordMutation(connectionId, remotePath);
+        this._cache.invalidateSubtree(connectionId, remotePath);
 
         // Notify change
         this._onDidChangeFile.fire([
@@ -464,8 +553,10 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         );
 
         // Invalidate cache for both paths
-        this._cache.invalidatePath(oldParsed.connectionId, oldParsed.remotePath);
-        this._cache.invalidatePath(newParsed.connectionId, newParsed.remotePath);
+        this._recordMutation(oldParsed.connectionId, oldParsed.remotePath);
+        this._recordMutation(newParsed.connectionId, newParsed.remotePath);
+        this._cache.invalidateSubtree(oldParsed.connectionId, oldParsed.remotePath);
+        this._cache.invalidateSubtree(newParsed.connectionId, newParsed.remotePath);
 
         // Notify changes
         this._onDidChangeFile.fire([
@@ -496,7 +587,8 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
             }
         });
 
-        this._cache.invalidatePath(dst.connectionId, dst.remotePath);
+        this._recordMutation(dst.connectionId, dst.remotePath);
+        this._cache.invalidateSubtree(dst.connectionId, dst.remotePath);
         this._onDidChangeFile.fire([
             { type: vscode.FileChangeType.Created, uri: destination },
         ]);
@@ -513,7 +605,8 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         );
 
         // Invalidate parent cache
-        this._cache.invalidatePath(connectionId, remotePath);
+        this._recordMutation(connectionId, remotePath);
+        this._cache.invalidateSubtree(connectionId, remotePath);
 
         // Notify change
         this._onDidChangeFile.fire([
@@ -548,7 +641,7 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         const wasConnected = this._pool.isConnected(connectionId);
 
         try {
-            const adapter = await this._pool.getAdapter(config);
+            const adapter = await this._pool.getAdapter(config, { respectFailureCooldown: true });
             this._logPerf(connectionId, `fsp getAdapter ${reason} -> ${wasConnected ? 'reuse' : 'connect'} (${Date.now() - start}ms)`);
             return adapter;
         } catch (err) {
@@ -619,6 +712,7 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
 
         let request!: Promise<[string, vscode.FileType][]>;
         request = (async () => {
+            const versionAtStart = this._getMutationVersion(cacheKey);
             try {
                 if (source === 'user') {
                     await this._awaitProbeContext(connectionId, remotePath, cacheKey);
@@ -637,11 +731,14 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                     )
                     : await (await this._getAdapter(connectionId, `readDirectory ${remotePath} [${source}]`))
                         .readDirectory(remotePath, { source });
-                const result = this._cacheDirectoryEntries(connectionId, remotePath, cacheKey, entries);
+                // Do not cache a listing that raced with a mutation of this directory.
+                const result: [string, vscode.FileType][] = this._getMutationVersion(cacheKey) === versionAtStart
+                    ? this._cacheDirectoryEntries(connectionId, remotePath, cacheKey, entries)
+                    : entries.map((entry) => [entry.name, entry.type]);
                 this._logPerf(connectionId, `fsp readDirectory ${remotePath} [${source}] -> cache miss, adapter ${Date.now() - adapterStart}ms, total ${Date.now() - start}ms, ${result.length} entries`);
                 return result;
             } catch (err) {
-                if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound') {
+                if (err instanceof vscode.FileSystemError && err.code === 'FileNotFound' && this._getMutationVersion(cacheKey) === versionAtStart) {
                     this._cache.setNotFound(cacheKey);
                 }
                 this._logPerf(connectionId, `fsp readDirectory ${remotePath} [${source}] -> failed after ${Date.now() - start}ms: ${this._perf?.formatError(err) ?? String(err)}`);
@@ -661,7 +758,7 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         connectionId: string,
         remotePath: string,
         cacheKey: string,
-        entries: Array<{ name: string; type: vscode.FileType; size: number; mtime: number; ctime: number; permissions?: vscode.FilePermission }>
+        entries: RemoteFileInfo[]
     ): [string, vscode.FileType][] {
         const result: [string, vscode.FileType][] = entries.map((entry) => [entry.name, entry.type]);
 
@@ -676,6 +773,7 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
                 mtime: entry.mtime,
                 size: entry.size,
                 permissions: entry.permissions,
+                mode: entry.mode,
             });
         }
 
@@ -687,7 +785,25 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         const affectedPaths = new Set([remotePath, getParentPath(remotePath)]);
 
         for (const affectedPath of affectedPaths) {
-            this._pathMutationVersions.set(this._cache.makeKey(connectionId, affectedPath), version);
+            const key = this._cache.makeKey(connectionId, affectedPath);
+            // Re-insert so Map order reflects recency (used for pruning below).
+            this._pathMutationVersions.delete(key);
+            this._pathMutationVersions.set(key, version);
+            // Requests started before the mutation must not be joined by later callers.
+            this._pendingStats.delete(key);
+            this._pendingDirectories.delete(key);
+            this._pendingProbeDirectories.delete(key);
+            this._pendingFiles.delete(key);
+        }
+
+        // Bound the map: dropping an old entry only makes in-flight requests skip caching.
+        if (this._pathMutationVersions.size > MAX_MUTATION_VERSION_ENTRIES) {
+            for (const key of this._pathMutationVersions.keys()) {
+                if (this._pathMutationVersions.size <= MAX_MUTATION_VERSION_ENTRIES / 2) {
+                    break;
+                }
+                this._pathMutationVersions.delete(key);
+            }
         }
     }
 
@@ -776,7 +892,9 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
 
             const isLastSegment = index === segments.length - 1;
             const entryType = entry[1];
-            if (!isLastSegment && (entryType & vscode.FileType.Directory) === 0) {
+            // Only a definite regular file proves the path cannot exist below it;
+            // symlinks (possibly to directories) are left to the adapter.
+            if (!isLastSegment && (entryType & vscode.FileType.Directory) === 0 && (entryType & vscode.FileType.SymbolicLink) === 0) {
                 return true;
             }
 
@@ -842,7 +960,7 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
     }
 
     dispose(): void {
-        for (const watcher of this._watchers.values()) {
+        for (const watcher of Array.from(this._watchers.values())) {
             watcher.dispose();
         }
         this._watchers.clear();
@@ -864,13 +982,13 @@ export class RemoteBridgeFileSystemProvider implements vscode.FileSystemProvider
         remotePath: string,
         type: vscode.FileChangeType
     ): void {
-        const uri = vscode.Uri.parse(`remote-bridge://${connectionId}${remotePath}`);
+        const uri = buildRemoteUri(connectionId, remotePath);
         this._onDidChangeFile.fire([{ type, uri }]);
 
         // Also notify the parent directory so the Explorer refreshes the tree
         if (type === vscode.FileChangeType.Created || type === vscode.FileChangeType.Deleted) {
             const parentPath = remotePath.substring(0, remotePath.lastIndexOf('/')) || '/';
-            const parentUri = vscode.Uri.parse(`remote-bridge://${connectionId}${parentPath}`);
+            const parentUri = buildRemoteUri(connectionId, parentPath);
             this._onDidChangeFile.fire([{ type: vscode.FileChangeType.Changed, uri: parentUri }]);
         }
     }

@@ -36,6 +36,11 @@ function isString(value: unknown): value is string {
     return typeof value === 'string';
 }
 
+/** Strip CR/LF/NUL (mirrors the connection form) so values cannot inject lines into exports. */
+function stripControl(value: string): string {
+    return value.replace(/[\r\n\0]/g, '');
+}
+
 export class JsonImporter {
     async import(): Promise<ImportResult> {
         const selected = await vscode.window.showOpenDialog({
@@ -70,8 +75,9 @@ export class JsonImporter {
             passwords: new Map<string, string>(),
             passphrases: new Map<string, string>(),
             proxyPasswords: new Map<string, string>(),
+            jumpPasswords: new Map<string, string>(),
+            jumpPassphrases: new Map<string, string>(),
         };
-
         if (!fs.existsSync(filePath)) {
             result.errors.push(vscode.l10n.t('JSON import file not found: {0}', filePath));
             return result;
@@ -235,11 +241,13 @@ export class JsonImporter {
         const connection: Omit<ConnectionConfig, 'id' | 'sortOrder'> = {
             name,
             protocol,
-            host: this._requiredNonEmptyString(item.host, 'host'),
+            host: stripControl(this._requiredNonEmptyString(item.host, 'host')).trim(),
             port: this._parsePort(item.port, protocol),
-            username: isString(item.username) ? item.username : '',
+            username: isString(item.username) ? stripControl(item.username) : '',
             authMethod,
-            remotePath: isString(item.remotePath) && item.remotePath.length > 0 ? item.remotePath : '/',
+            remotePath: isString(item.remotePath) && stripControl(item.remotePath).length > 0
+                ? stripControl(item.remotePath)
+                : '/',
             keepaliveInterval: this._parseKeepalive(item.keepaliveInterval),
             os: this._parseOs(item.os),
         };
@@ -268,21 +276,24 @@ export class JsonImporter {
             }
             connection.proxy = {
                 type: proxyType,
-                host: proxyHost,
-                port: this._parseNumericValue(item.proxy.port, 1080),
+                host: stripControl(proxyHost).trim(),
+                port: this._parsePortValue(item.proxy.port, 1080),
                 username: isString(item.proxy.username) && item.proxy.username.length > 0
-                    ? item.proxy.username
+                    ? stripControl(item.proxy.username)
                     : undefined,
             };
         }
 
-        if (isRecord(item.jumpHost)) {
+        if (isRecord(item.jumpHost) && connection.proxy) {
+            // A proxy and a jump host are mutually exclusive (the connection would fail).
+            result.warnings?.push(vscode.l10n.t('Connection "{0}": the jump host was ignored because a proxy is also configured.', name));
+        } else if (isRecord(item.jumpHost)) {
             const jumpHost = item.jumpHost;
             const jumpAuthMethod = this._parseAuthMethod(jumpHost.authMethod);
             connection.jumpHost = {
-                host: this._requiredNonEmptyString(jumpHost.host, 'jumpHost.host'),
-                port: this._parseNumericValue(jumpHost.port, DEFAULT_PORTS.ssh),
-                username: isString(jumpHost.username) ? jumpHost.username : '',
+                host: stripControl(this._requiredNonEmptyString(jumpHost.host, 'jumpHost.host')).trim(),
+                port: this._parsePortValue(jumpHost.port, DEFAULT_PORTS.ssh),
+                username: isString(jumpHost.username) ? stripControl(jumpHost.username) : '',
                 authMethod: jumpAuthMethod,
                 privateKeyPath: isString(jumpHost.privateKeyPath) && jumpHost.privateKeyPath.length > 0
                     ? jumpHost.privateKeyPath
@@ -303,7 +314,6 @@ export class JsonImporter {
         if (typeof item.allowSelfSigned === 'boolean') {
             connection.allowSelfSigned = item.allowSelfSigned;
         }
-
         if (typeof item.fullSshAccess === 'boolean') {
             connection.fullSshAccess = item.fullSshAccess;
         }
@@ -318,12 +328,19 @@ export class JsonImporter {
             }
         }
 
-        if (typeof item.newFileMode === 'number' && Number.isFinite(item.newFileMode)) {
-            connection.newFileMode = Math.trunc(item.newFileMode);
-        }
-
-        if (typeof item.newDirectoryMode === 'number' && Number.isFinite(item.newDirectoryMode)) {
-            connection.newDirectoryMode = Math.trunc(item.newDirectoryMode);
+        for (const key of ['newFileMode', 'newDirectoryMode'] as const) {
+            const raw = item[key];
+            if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+                continue;
+            }
+            const mode = Math.trunc(raw);
+            if (mode >= 0 && mode <= 0o7777) {
+                connection[key] = mode;
+            } else {
+                result.warnings?.push(
+                    vscode.l10n.t('Connection "{0}": invalid "{1}" value {2} was ignored.', name, key, String(raw))
+                );
+            }
         }
 
         const importKey = this._buildImportKey(folderPath, name);
@@ -336,6 +353,15 @@ export class JsonImporter {
         }
         if (connection.proxy && isString(item.proxyPassword) && item.proxyPassword.length > 0) {
             result.proxyPasswords?.set(importKey, item.proxyPassword);
+        }
+        if (connection.jumpHost) {
+            if (isString(item.jumpPassword) && item.jumpPassword.length > 0) {
+                result.jumpPasswords?.set(importKey, item.jumpPassword);
+            }
+            if (isString(item.jumpPassphrase) && item.jumpPassphrase.length > 0) {
+                result.jumpPassphrases?.set(importKey, item.jumpPassphrase);
+                connection.jumpHost.hasPassphrase = true;
+            }
         }
 
         return connection;
@@ -367,7 +393,19 @@ export class JsonImporter {
     }
 
     private _parsePort(value: unknown, protocol: ConnectionProtocol): number {
-        return this._parseNumericValue(value, DEFAULT_PORTS[protocol]);
+        return this._parsePortValue(value, DEFAULT_PORTS[protocol]);
+    }
+
+    /** Port 1..65535 (numeric strings accepted); absent -> fallback, invalid -> error. */
+    private _parsePortValue(value: unknown, fallback: number): number {
+        if (value === undefined || value === null || value === '') {
+            return fallback;
+        }
+        const port = typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+        if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error(vscode.l10n.t('Invalid port: {0}', String(value)));
+        }
+        return port;
     }
 
     private _parseKeepalive(value: unknown): number {

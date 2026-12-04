@@ -209,6 +209,7 @@ export interface RemoteFileStat {
     mtime: number;
     size: number;
     permissions?: vscode.FilePermission;
+    mode?: number;
 }
 
 // ─── Tree Item Types ────────────────────────────────────────────────
@@ -250,6 +251,8 @@ export interface ImportResult {
     passwords?: Map<string, string>;
     passphrases?: Map<string, string>;
     proxyPasswords?: Map<string, string>;
+    jumpPasswords?: Map<string, string>;
+    jumpPassphrases?: Map<string, string>;
 }
 
 // ─── Remote Adapter File Info ───────────────────────────────────────
@@ -261,6 +264,7 @@ export interface RemoteFileInfo {
     mtime: number;
     ctime: number;
     permissions?: vscode.FilePermission;
+    mode?: number;
 }
 
 // ─── Command Execution Result ───────────────────────────────────────

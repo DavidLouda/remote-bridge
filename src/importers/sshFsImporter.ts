@@ -49,7 +49,9 @@ export class SshFsImporter {
             imported: [],
             skipped: 0,
             errors: [],
+            folders: [],
         };
+        const folderPaths = new Set<string>();
 
         const sshfsConfig = vscode.workspace.getConfiguration('sshfs');
         const configs = sshfsConfig.get<SshFsConfig[]>('configs');
@@ -89,9 +91,22 @@ export class SshFsImporter {
                     connection.privateKeyPath = config.privateKeyPath;
                 }
 
-                // Agent
+                // Agent (PuTTY mode means Pageant)
                 if (config.agent) {
                     connection.agent = config.agent;
+                } else if (config.putty) {
+                    connection.agent = 'pageant';
+                }
+
+                if (config.privateKey && !config.privateKeyPath) {
+                    result.errors.push(
+                        vscode.l10n.t('Connection "{0}": an inline private key cannot be imported; select a private key file in the connection settings.', connection.name)
+                    );
+                }
+                if (config.hop) {
+                    result.errors.push(
+                        vscode.l10n.t('Connection "{0}": the "hop" setting was not imported; configure a jump host in the connection settings.', connection.name)
+                    );
                 }
 
                 // Algorithms (passed to ssh2 by SSH FS as-is)
@@ -107,7 +122,7 @@ export class SshFsImporter {
 
                 // Password (if stored as string — SSH FS may store `true` meaning "prompt")
                 if (typeof config.password === 'string' && config.password) {
-                    passwords.set(connection.name, config.password);
+                    passwords.set(`${connection.folderId ?? ''}::${connection.name}`, config.password);
                 }
 
                 // Proxy
@@ -119,10 +134,24 @@ export class SshFsImporter {
                     };
                 }
 
-                // Group → will be mapped to folder by caller
-                if (config.group) {
-                    // Store group info for post-processing
-                    (connection as ConnectionConfig & { _sshfsGroup?: string })._sshfsGroup = config.group;
+                // Group ("Parent.Child") → folder path
+                const segments = (config.group ?? '')
+                    .split('.')
+                    .map((segment) => segment.trim().replace(/[\/\\]/g, '-'))
+                    .filter((segment) => segment.length > 0);
+                if (segments.length > 0) {
+                    for (let i = 0; i < segments.length; i++) {
+                        const folderPath = segments.slice(0, i + 1).join('/');
+                        if (!folderPaths.has(folderPath)) {
+                            folderPaths.add(folderPath);
+                            result.folders!.push({
+                                path: folderPath,
+                                name: segments[i],
+                                parentPath: i > 0 ? segments.slice(0, i).join('/') : undefined,
+                            });
+                        }
+                    }
+                    connection.folderId = segments.join('/');
                 }
 
                 result.imported.push(connection as ConnectionConfig);

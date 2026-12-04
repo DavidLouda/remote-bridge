@@ -5,6 +5,96 @@ All notable changes to the **Remote Bridge** extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.7.0] - 2026-12-04
+
+### Added
+- **File permissions on hover** — hovering over a file or folder in the Explorer view now displays its Unix permissions (e.g. `644 (rw-r--r--)` or `755 (rwxr-xr-x)`) using a file decoration tooltip. On systems that do not support POSIX permissions (such as Windows, unless emulated by the server), the tooltip is gracefully skipped.
+
+### Security
+- **SSH host key verification (on by default)** — Remote Bridge now remembers each SSH server's host key fingerprint on the first connection, silently and without any prompt (stored on this machine, also for jump hosts; loopback addresses such as `localhost` are not checked unless reached through a proxy). Nothing changes while a server keeps its key. If a known server later presents a different key — including a key of a different type — the connection is refused and a *host key mismatch* warning offers **Trust New Key** (expected after a server reinstall; otherwise it may indicate a man-in-the-middle attack). Already known key types are negotiated first, so servers with several key types do not cause false warnings. Set `remoteBridge.security.hostKeyVerification` to `off` to restore the previous behaviour.
+- **Sensitive settings are no longer workspace-overridable** — `security.syncConnections` and `files.temporaryWritePermission` can only be set in user settings, so a cloned repository cannot enable them.
+- **FTP command injection** — remote paths containing CR/LF or other control characters are rejected before they reach the FTP control channel.
+- **FTP passive mode** — the PASV fallback always connects to the control host and uses only the port from the reply, preventing FTP bounce and data redirection.
+- **Locking really locks** — locking the master password now also disconnects active sessions, clears the cache, hides the status bar item and refreshes the connections tree; while locked, connections are not served from memory and edits are refused with a clear message.
+- **Change Master Password while locked** — the command now unlocks the store first, so it can no longer overwrite all connections with an empty store.
+- **Removing the master password no longer leaks secrets or loses data** — saved passwords are no longer written to the unencrypted store, and the operation aborts without changes (with an error instead of a false success) if the encrypted store cannot be decrypted.
+- **SSH config export is injection-safe** — hosts, proxy/jump hosts, users and paths are validated and quoted; entries containing line breaks or shell metacharacters are skipped. The JSON import also strips line breaks from these fields.
+- **INI importers** — section and key names such as `[__proto__]` or `[constructor]` in WinSCP, PuTTY or Total Commander files can no longer pollute or overwrite built-in objects.
+- **Import preview** uses a cryptographically random CSP nonce instead of `Math.random`.
+- **Hardened the `runCommand` filter** — it looks at the command word after `;`, `&&`, pipes and `sh -c`, blocks more write and read commands without Full SSH Access, and handles `rm` flag order and `--no-preserve-root`. The filter is documented as best-effort; every command still asks for confirmation.
+- **Command confirmation shows the exact command** — it is displayed in a fenced code block that backticks in the command cannot break out of.
+- **Chat tools stay inside the workspace** — read and search tools resolve symlinks and refuse targets outside the workspace root on restricted connections; on Windows servers, drive-letter paths work and `..\` traversal can no longer escape the root.
+- **AI file tools cannot freeze the extension host** — regex patterns that could backtrack catastrophically (for example `(a+)+$`) are matched as literal text on FTP, and very long lines are only partly tested.
+- **AI file search no longer treats a leading `-` as an option** — relative paths get a `./` prefix and grep gets `-e ... --`, so a path such as `-delete` or a pattern such as `--no-cache` cannot be parsed as a find/grep/sed/tail option.
+
+### Fixed
+- **Symlinks to folders** — SSH and FTP links that point to a directory are reported as folders and can be expanded in the Explorer; broken links and links to folders are deleted as links instead of failing with "file not found".
+- **Interrupted SSH commands** — a command whose connection drops mid-run is no longer reported as exit code 0, so deletes and copies cannot silently look successful.
+- **Dead SFTP channel** — when the SFTP subsystem closes while the SSH connection stays up, the connection is dropped and reconnected instead of hanging every file operation.
+- **SSH channel refusal** — a refused extra channel (for example `MaxSessions`) is no longer treated as a lost connection, which stops needless reconnect churn.
+- **SFTP-only servers** — recursive delete and copy fall back to SFTP when the server cannot run commands.
+- **HTTP proxy errors** — a proxy that refuses the CONNECT tunnel (407, 403, ...) now reports that error instead of a confusing SSH protocol failure.
+- **Proxy together with a jump host** — the combination is rejected with a clear error instead of silently bypassing the proxy; JSON import ignores the jump host with a warning in that case.
+- **Keyboard-interactive login** — taking longer than 30 seconds to answer a prompt no longer aborts the connection.
+- **SSH terminal** — starts at the real panel size, no longer garbles multi-byte characters split across chunks, no longer leaks a shell when closed while connecting, keeps connection errors visible instead of closing the tab, and is no longer dropped by the idle timeout while you type.
+- **FTP proxy is honoured** — connections through a SOCKS/HTTP proxy use the tunnel for both control and data connections instead of silently dialling the server directly.
+- **FTPS implicit TLS** — FTPS on port 990 uses implicit TLS (other ports keep explicit AUTH TLS), so default-port and imported implicit-FTPS sites connect instead of timing out.
+- **FTP anonymous login** — an empty username logs in as anonymous, so imported FileZilla anonymous sites connect.
+- **FTP folders and permissions** — creating folders no longer fails with "not found" on vsftpd, "permission denied" and "directory not empty" replies are no longer reported as "file not found" or cached as nonexistent, paths below a symlinked folder (for example `/www` on shared hosting) are no longer reported as missing, and **Change Permissions** reports a failure when the server rejects `SITE CHMOD`.
+- **FTP connection loss** — a connection reset, control timeout or unexpected server close updates the status to Disconnected and triggers the transparent reconnect and retry; connection loss and denied listings are no longer read as "file does not exist", and rename no longer clobbers a target after a denied listing.
+- **FTP keepalive** — NOOP keepalives are sent close to the configured interval instead of up to twice as late.
+- **FTP saves and copies** — a failure after the temporary write-permission chmod restores the original read-only mode, the default new-file mode is applied only to files that were actually new, and copying a read-only directory no longer fails halfway.
+- **FTP partial reads** — reading a range of a large file no longer downloads and buffers the whole remainder.
+- **Content cache size accounting** — expired or overwritten cache entries release their size, so the cache no longer shrinks to a single file over time, and an oversized file no longer flushes it.
+- **Stale Explorer after delete, rename or save** — deleting or renaming a folder, or saving into a new folder, invalidates cached children, not-found markers and parent listings, so the Explorer no longer shows deleted files or hides new ones.
+- **Special characters in remote paths** — folders and files containing `#`, `?` or `%` are addressed correctly in workspace folders and in change notifications.
+- **New files appear in the Explorer** — creating a file by saving reports it as created and refreshes the parent folder.
+- **File watcher** — overlapping polls, repeated *Created* events on the first poll and polling stopping for a minute after a single error are fixed, and disposing one of several watchers of a folder no longer stops the others.
+- **Connection pool** — `maxConnections` is respected when several connections connect at once, and a failed connect is remembered for 15 seconds instead of redialling (and re-prompting) on every file operation; Connect from the tree still retries immediately.
+- **Connection status display** — the Connecting and Error states show in the tree and status views, and a cancelled or superseded connect attempt no longer overwrites the status of a newer connection.
+- **Permissions tooltip** — the permissions-on-hover feature no longer writes fabricated stats into the shared cache.
+- **Memory use** — stat, directory and not-found caches and internal mutation tracking are now bounded.
+- **Delete Folder removes nested content** — deleting a folder also deletes its subfolders, all their connections and secrets, live sessions, caches, workspace files and recent entries, instead of leaving them orphaned and invisible.
+- **Editing a connection** — renaming to an already used name is rejected, duplicating repeatedly creates numbered copies, and changing host, port, user, authentication, proxy or jump host disconnects the live session so the next use reconnects with the new settings.
+- **Safer master password changes and sync** — saving no longer writes data encrypted with a stale key after the password was changed elsewhere, changing the password no longer discards edits made during key derivation, and the silent key-strength upgrade is skipped while connection sync is enabled so other devices are not locked out.
+- **Sync fixes** — local changes are merged with newly synced data instead of overwriting it, a merge that legitimately empties the store is applied, merged state is pushed back when it differs from the synced blob, secrets of connections deleted on another device are cleaned up, and the 60 s poll no longer forces a full Settings Sync cycle.
+- **Backups** — restored connections get fresh timestamps and tombstones so Settings Sync does not delete or overwrite them again, a restart no longer overwrites the day's first daily backup, and weekly backups are promoted on the correct weekday in all time zones.
+- **Faster bulk import** — importing many connections saves the store once instead of once per connection.
+- **Master password prompt** — it no longer blocks activation, so remote workspace folders and commands are available while the prompt is open; open remote folders reconnect and refresh after unlocking.
+- **Delete and Disconnect** — deleting a connection removes its workspace folder from the window and rewrites shared workspace files instead of deleting them, and multi-select Disconnect disconnects all selected connections before removing their folders, so an extension host restart no longer skips the rest.
+- **Workspace files** — Connect with several servers keeps already open remote folders, reconnecting keeps existing workspace settings, tasks and extra folders, and different connections with the same host and path no longer overwrite each other's file.
+- **Drag and drop** — dropping connections onto another connection keeps them in that connection's folder instead of moving them to the root.
+- **Active Sessions and status bar** — connection names are escaped in the Active Sessions tooltip, and names containing codicon syntax no longer inject icons.
+- **Export dialogs** — the default save location is the home folder instead of the drive root.
+- **Free-form `@bridge` prompts work** — the default chat handler calls the language model with the Remote Bridge tools instead of printing a static hint.
+- **`runCommand` limits and accuracy** — it has a 120 s timeout, ends the remote command on Stop, caps output at 100 KB, and no longer blocks harmless commands such as `rm -rf /var/www/old` or `grep reboot`; PowerShell commands such as `Restart-Computer` are blocked on Windows servers.
+- **Chat tools never fall back to a different server** — an unknown or ambiguous connection name is an error instead of silently using another connection.
+- **Chat tool paths and `/ls`** — relative paths on a `/` workspace root and percent-encoded `remote-bridge://` URIs resolve correctly; `/ls` shows symlinked directories as folders, shows sizes of 1 TB or more correctly, and caps very large listings at 500 entries.
+- **AI readFile and searchFiles** — `endLine` without `startLine` reads from line 1; results are size-capped (long lines cut, 100,000 characters per result, files over 20 MB not downloaded in full); missing or unreadable files and directories are reported as errors instead of "No matches"; line numbers are correct for files without a trailing newline; `excludePattern` honours bare folder names on SSH and FTP; searching inside a folder named `node_modules` or `.git` works; FTP content search skips binary files and reports a cut-short scan; and line-range reads and search work on Windows servers.
+- **Remote Search on huge files** — match positions are converted incrementally and capped at 100 per line, and long lines keep only a bounded window around the first match, so single-line megabyte files no longer freeze the view.
+- **Remote Search include globs and ignore rules** — folder names such as `src`, `src/utils` or `**/utils` search the files below the folder with ripgrep and grep, `/src/**` and `src/` work with the grep fallback, ripgrep no longer applies parent and global ignore files (matching VS Code), anchored excludes such as `vendor/**` no longer exclude that folder name at every depth, and an unbalanced `{` or `[` in a glob is matched literally.
+- **Remote Search with grep fallback** — JavaScript-style `\d`, `\s` and `\w` are translated for POSIX grep, and tab characters can be searched for.
+- **Remote Search reliability** — a temporary probe failure is retried after 30 seconds instead of disabling the search for 10 minutes, cancelling while connecting stops the search, exactly `maxResults` matches are no longer reported as truncated, a lost connection shows an interruption warning instead of a permission warning, and Refresh uses the current connection settings (a deleted connection shows an error).
+- **PuTTY import** — sessions are found in the Windows registry again, custom ports, keepalive and agent forwarding are read correctly, a `user@host` HostName is split into username and host, and a single unreadable or dangling entry in `~/.putty/sessions` no longer aborts the import.
+- **FileZilla import** — numeric-looking values (user `0042`, passwords like `1e10`) are kept as text, XML entities such as `&amp;` are decoded, key files and anonymous logon are imported correctly, plain FTP is no longer forced to TLS, and implicit-FTPS sites are skipped with a warning.
+- **WinSCP import** — folders (`%2F`) are created, percent-encoded user names, directories and key file paths are decoded, `PasswordPlain` is used as-is, non-ASCII passwords are decoded as UTF-8, and a failed master-password decryption produces a warning.
+- **Total Commander and WinSCP FTPS import** — explicit-TLS sites keep port 21 instead of being rewritten to 990, a repeated `default=` entry no longer imports a site twice, and undecodable saved passwords are reported.
+- **JSON import and export** — jump-host passwords and passphrases are exported with "Include Passwords" and kept on import, ports (1-65535) and file modes (0-7777) are validated, and imported jump-host credentials are saved.
+- **SSH config import and export** — `%h`/`%r`/`%d` tokens are expanded, every alias of a `Host` block that derives its HostName from the alias is imported, `ProxyCommand` and multi-hop `ProxyJump` are reported instead of silently dropped, duplicate host names get a numeric suffix on export, and SOCKS4 proxies use `nc -X 4`.
+- **SSH FS import** — groups become folders, PuTTY mode uses Pageant, and inline keys and `hop` settings are reported.
+- **Import files with a BOM or UTF-16** — JSON, SSH config and other imports read UTF-8 files with a BOM and UTF-16 files saved by PowerShell or Notepad.
+- **Import preview** — saved passwords, passphrases and proxy passwords are kept when you confirm, and folders of deselected connections are no longer created.
+- **Connection form** — an FTP connection with *Use TLS* keeps it checked when edited, a keep-alive interval of 0 can be saved (the field accepts up to 86400), a ticked *Use Proxy* or *Use Jump Host* without host or valid port shows an error instead of connecting directly, and stale secrets of a disabled auth method, proxy or jump host are removed when editing.
+- **Test Connection and Detect** use the proxy and jump host secrets typed in the form, also for new connections.
+- **Connection form styling and closing** — inline styles blocked by the form's CSP moved to the stylesheet, and closing the form during Test, Detect or Save no longer causes an unhandled error.
+
+### Changed
+- **Minimum VS Code version** is now 1.95 (`engines.vscode` `^1.95.0`), which the Language Model Tools API the extension uses needs; older versions failed to activate.
+- **AI tool descriptions corrected** — `runCommand` and the Full SSH Access setting describe command filtering as best-effort with a confirmation prompt rather than a hard block, and the `readFile` preview length is stated as 50 lines.
+- **Chat participant description** is now translated in all supported languages.
+- **Smaller published package** — releases are built minified, without the dangling sourcemap reference.
+- **Cleanup** — removed the broken `lint` script and an unused Import submenu declaration.
+
 ## [3.6.0] - 2026-10-08
 
 ### Added
@@ -15,6 +105,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SSH config import maps more options** — `IdentityAgent` (agent authentication), `ProxyJump` aliases resolved against the same config (host, user, port and key of the jump host; `ProxyJump none` is ignored) and the algorithm options above. Related to [#2](https://github.com/DavidLouda/remote-bridge/issues/2).
 
 ### Fixed
+- **AI `runCommand` no longer hangs on commands that read stdin** — stdin is closed right after the command starts, so `cat` without a file, `mysql` or `sudo` prompts get EOF instead of waiting for the 120 s timeout.
 - **Connection stayed "disconnected" after Disconnect → restart → Connect** — the manual-disconnect flag was stored for the workspace in which Disconnect ran, and Connect from another window reopened that workspace with the old flag still applied, so every file and folder failed with *Connection is disconnected*. A connection whose folder is present in the workspace again is now treated as reconnected on purpose, and the Explorer is refreshed after Connect. Reported in [#20](https://github.com/DavidLouda/remote-bridge/issues/20).
 - **`$SSH_AUTH_SOCK` in the agent field** — agent socket and private key paths now expand `$VAR`, `${VAR}`, `%VAR%` (Windows) and `~` when connecting, so values imported from SSH FS work. An empty agent field uses `$SSH_AUTH_SOCK` and, on Windows, falls back to the OpenSSH agent pipe; a missing agent now gives a clear error. Reported in [#17](https://github.com/DavidLouda/remote-bridge/issues/17).
 - **Connection options could not be cleared when editing** — unticking *Full SSH Access*, removing the proxy or jump host, switching the OS back to Linux, or changing the auth method away from key/agent kept the old value.

@@ -92,6 +92,7 @@ export class SyncService implements vscode.Disposable {
         // Periodic poll every 60 s (in case the window stays focused indefinitely).
         this._pollTimer = setInterval(async () => {
             if (!this._shouldSync()) { return; }
+            if (!vscode.window.state.focused) { return; }
             await this._checkAndSync('poll');
         }, POLL_INTERVAL_MS);
     }
@@ -161,9 +162,16 @@ export class SyncService implements vscode.Disposable {
     private async _checkAndSync(trigger: string): Promise<void> {
         // Pull latest data from VS Code Settings Sync first, so that globalState
         // reflects what other devices have written before we compare fingerprints.
-        await this._triggerVsCodeSync();
+        // The periodic poll only compares the fingerprint — forcing a full Settings Sync
+        // cycle every minute per window would risk rate limiting.
+        if (trigger !== 'poll') {
+            await this._triggerVsCodeSync();
+        }
         const fp = this._currentFingerprint();
         if (fp === this._fingerprint) { return; }
+        // Another sync is running: leave the fingerprint untouched so the change is
+        // picked up by the next check instead of being recorded as handled.
+        if (this._syncing) { return; }
         this._log(`Change detected (${trigger}) — fingerprint changed`);
         this._fingerprint = fp;
         await this._runSync(trigger);
@@ -183,8 +191,11 @@ export class SyncService implements vscode.Disposable {
         this._log(`Sync started (trigger: ${trigger})`);
 
         let result: SyncLoadResult | undefined;
+        let blobChangedDuringLoad = false;
         try {
+            const fpBeforeLoad = this._currentFingerprint();
             result = await this._connectionManager.load();
+            blobChangedDuringLoad = this._currentFingerprint() !== fpBeforeLoad;
 
             // Only write back the merged state when load() produced actual data changes
             // (new / updated / removed items).  Unconditionally saving every sync cycle
@@ -201,12 +212,18 @@ export class SyncService implements vscode.Disposable {
                 ? (result.connectionsAdded + result.connectionsUpdated +
                    result.connectionsRemoved + result.foldersAdded + result.foldersRemoved)
                 : 0;
-            if (changeCount > 0 || result?.source === 'local' || result?.source === 'remote') {
+            //  needsWriteBack  — the merge kept local-only items or tombstones that the
+            //                    synced blob lacks; push the merged state back.
+            if (changeCount > 0 || result?.needsWriteBack || result?.source === 'local' || result?.source === 'remote') {
                 await this._connectionManager.save();
             }
 
             this._lastSyncResult = result ?? null;
-            this._fingerprint = this._currentFingerprint();
+            // If Settings Sync delivered a new blob while loading, leave the fingerprint
+            // stale so the next check merges it instead of marking it as handled.
+            if (!blobChangedDuringLoad) {
+                this._fingerprint = this._currentFingerprint();
+            }
 
             const summary = this._formatResult(result);
             this._log(`Sync complete — ${summary}`);

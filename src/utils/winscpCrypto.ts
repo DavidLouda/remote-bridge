@@ -32,8 +32,12 @@ export function decryptWinSCPPassword(
     username: string,
     encryptedPassword: string
 ): string {
+    // Must be an even-length hex string, otherwise it is not an obfuscated password
+    if (!/^(?:[0-9a-fA-F]{2})+$/.test(encryptedPassword.trim())) {
+        return '';
+    }
     const nibbles: number[] = [];
-    for (const ch of encryptedPassword) {
+    for (const ch of encryptedPassword.trim()) {
         nibbles.push(parseInt(ch, 16));
     }
 
@@ -61,10 +65,12 @@ export function decryptWinSCPPassword(
     const toBeDeleted = decNextChar();
     pos += toBeDeleted * 2;
 
-    let clearPass = '';
+    // WinSCP stores the password as UTF-8 bytes
+    const bytes: number[] = [];
     for (let i = 0; i < length; i++) {
-        clearPass += String.fromCharCode(decNextChar());
+        bytes.push(decNextChar());
     }
+    let clearPass = Buffer.from(bytes).toString('utf8');
 
     if (flag === PW_FLAG) {
         const key = username + hostname;
@@ -114,7 +120,14 @@ export function decryptWinSCPPasswordWithMaster(
         let decrypted = decipher.update(ciphertext);
         decrypted = Buffer.concat([decrypted, decipher.final()]);
 
-        return decrypted.toString('utf8');
+        const text = decrypted.toString('utf8');
+        // Sanity check: a wrong key can occasionally yield valid padding but
+        // never clean text — reject replacement/control characters.
+        // eslint-disable-next-line no-control-regex
+        if (text.includes('\uFFFD') || /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text)) {
+            return null;
+        }
+        return text;
     } catch {
         return null;
     }

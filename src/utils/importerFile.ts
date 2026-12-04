@@ -31,5 +31,23 @@ export function readImportFileSync(filePath: string, maxBytes: number = DEFAULT_
             vscode.l10n.t('Import file too large: {0} bytes (max {1})', String(stat.size), String(maxBytes))
         );
     }
-    return fs.readFileSync(filePath, 'utf-8');
+    return decodeImportBuffer(fs.readFileSync(filePath));
+}
+
+/**
+ * Decode file bytes: strips a UTF-8 BOM and decodes UTF-16 (LE/BE, detected by
+ * BOM) such as files written by Windows PowerShell or Notepad.
+ */
+export function decodeImportBuffer(buffer: Buffer): string {
+    if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+        return buffer.subarray(2, 2 + ((buffer.length - 2) & ~1)).toString('utf16le');
+    }
+    if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+        const swapped = Buffer.from(buffer.subarray(2, 2 + ((buffer.length - 2) & ~1)));
+        return swapped.swap16().toString('utf16le');
+    }
+    if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+        return buffer.subarray(3).toString('utf-8');
+    }
+    return buffer.toString('utf-8');
 }

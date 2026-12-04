@@ -10,14 +10,16 @@ import {
     ImportFolder,
     ImportResult,
 } from '../types/connection';
+import { normalizePrivateKeyPath } from '../utils/keyPath';
 
 /** FileZilla <Protocol> numeric values */
 const PROTOCOL_MAP: Record<number, ConnectionProtocol> = {
     0: 'ftp',    // FTP
     1: 'sftp',   // SFTP
-    3: 'ftps',   // FTP with implicit TLS
+    // 3 = FTPS with implicit TLS is intentionally absent: the FTP adapter only
+    // supports explicit TLS, so such sites are skipped with an "unsupported" warning.
     4: 'ftps',   // FTP with explicit TLS (FTPES) — map to ftps
-    6: 'ftps',   // FTP with implicit TLS + proxy
+    6: 'ftp',    // INSECURE_FTP (plain FTP)
 };
 
 /** FileZilla <Logontype> numeric values */
@@ -25,7 +27,7 @@ const LOGONTYPE_ANONYMOUS = 0;
 const LOGONTYPE_NORMAL = 1;
 const LOGONTYPE_ASK = 2;
 const LOGONTYPE_INTERACTIVE = 3;
-const LOGONTYPE_KEY = 6;
+const LOGONTYPE_KEY = 5; // ACCOUNT = 4, KEY = 5
 
 function toInt(value: unknown, fallback = 0): number {
     if (value === undefined || value === '') {
@@ -35,11 +37,26 @@ function toInt(value: unknown, fallback = 0): number {
     return Number.isFinite(n) ? n : fallback;
 }
 
+/** Decode the XML character/entity references (the parser runs with processEntities disabled). */
+function decodeXmlEntities(text: string): string {
+    return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g, (m, ent: string) => {
+        switch (ent) {
+            case 'amp': return '&';
+            case 'lt': return '<';
+            case 'gt': return '>';
+            case 'quot': return '"';
+            case 'apos': return "'";
+        }
+        const code = ent[1] === 'x' ? parseInt(ent.slice(2), 16) : parseInt(ent.slice(1), 10);
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    });
+}
+
 function toString(value: unknown): string {
     if (value === undefined || value === null) {
         return '';
     }
-    return String(value);
+    return decodeXmlEntities(String(value));
 }
 
 /**
@@ -131,6 +148,10 @@ export class FileZillaImporter {
                 // make the policy obvious and survive future parser upgrades.
                 processEntities: false,
                 htmlEntities: false,
+                // Keep every value a string: numeric coercion would turn
+                // user "0042" into 42 and a Base64 password "1e10" into a number.
+                parseTagValue: false,
+                parseAttributeValue: false,
             });
             parsed = parser.parse(xml);
         } catch (err) {
@@ -270,16 +291,29 @@ export class FileZillaImporter {
             return;
         }
 
-        const port = toInt(s.Port) || DEFAULT_PORTS[protocol];
-        const username = toString(s.User).trim();
+        // The FTP adapter uses explicit TLS, so FTPS defaults to the plain FTP port
+        const port = toInt(s.Port) || (protocol === 'ftps' ? DEFAULT_PORTS.ftp : DEFAULT_PORTS[protocol]);
+        let username = toString(s.User).trim();
         const logontype = toInt(s.Logontype);
         const name = toString(s.Name).trim() || host;
         const remotePath = toString(s.RemoteDir).trim() || '/';
+
+        // <Keyfile> may repeat; take the first non-empty one
+        const keyfileRaw = Array.isArray(s.Keyfile) ? s.Keyfile : [s.Keyfile];
+        const keyFile = keyfileRaw.map((k) => toString(k).trim()).find((k) => k.length > 0) ?? '';
 
         // Determine auth method
         let authMethod: ConnectionConfig['authMethod'] = 'password';
         if (logontype === LOGONTYPE_ANONYMOUS) {
             authMethod = 'password';
+            if (!username) {
+                // basic-ftp only defaults to "anonymous" for an undefined user
+                username = 'anonymous';
+            }
+        } else if (protocol === 'sftp' && (logontype === LOGONTYPE_KEY || keyFile)) {
+            authMethod = 'key';
+        } else if (logontype === LOGONTYPE_KEY) {
+            authMethod = 'key';
         } else if (logontype === LOGONTYPE_KEY) {
             authMethod = 'key';
         } else if (logontype === LOGONTYPE_ASK || logontype === LOGONTYPE_INTERACTIVE) {
@@ -340,6 +374,10 @@ export class FileZillaImporter {
 
         if (folderPath) {
             (connection as Record<string, unknown>).folderId = folderPath;
+        }
+
+        if (keyFile && protocol === 'sftp') {
+            (connection as Record<string, unknown>).privateKeyPath = normalizePrivateKeyPath(keyFile);
         }
 
         result.imported.push(connection as ConnectionConfig);

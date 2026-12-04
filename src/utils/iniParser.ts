@@ -11,7 +11,9 @@ const MAX_KEYS_PER_SECTION = 5_000;
 const MAX_LINE_LENGTH = 64 * 1024;
 
 export function parseIni(content: string): Record<string, Record<string, string>> {
-    const sections: Record<string, Record<string, string>> = {};
+    // Null-prototype objects: section/key names such as __proto__ or constructor
+    // must never resolve to (or write into) Object.prototype / built-ins.
+    const sections: Record<string, Record<string, string>> = Object.create(null);
     let currentSection = '';
     let sectionCount = 0;
 
@@ -32,7 +34,7 @@ export function parseIni(content: string): Record<string, Record<string, string>
                     currentSection = '';
                     continue;
                 }
-                sections[currentSection] = {};
+                sections[currentSection] = Object.create(null);
                 sectionCount++;
             }
             continue;

@@ -50,13 +50,13 @@
   "command.filterConnections.title": "Rechercher des connexions",
   "command.changePermissions.title": "Modifier les permissions",
 
-  "submenu.import.label": "Import",
 
   "config.cache.ttl.description": "Durée de validité des entrées de répertoire et attributs de fichiers en cache (en secondes)",
   "config.cache.maxSize.description": "Taille maximale du cache de contenu de fichiers (en Mo)",
   "config.pool.idleTimeout.description": "Temps en minutes avant la fermeture des connexions inactives",
   "config.pool.maxConnections.description": "Nombre maximum de connexions simultanées",
   "config.security.syncConnections.description": "(Beta) Intègre les secrets dans le magasin chiffré afin que les connexions (y compris les mots de passe) se synchronisent entre les appareils via la synchronisation des paramètres VS Code. Nécessite un mot de passe maître activé. Le même mot de passe maître doit être défini sur tous les appareils. Remarque : Cette fonctionnalité peut ne pas fonctionner de manière fiable dans tous les scénarios et dépend de la synchronisation VS Code active et fonctionnant correctement.",
+  "config.security.hostKeyVerification.description": "**Vérification de la clé d'hôte** pour les connexions SSH, y compris les hôtes de rebond. `tofu` (par défaut) : confiance à la première utilisation — l'empreinte de la clé d'hôte du serveur est mémorisée silencieusement à la première connexion. Si un serveur connu présente ensuite une autre clé, la connexion est refusée et un avertissement vous propose **Faire confiance à la nouvelle clé** (normal après une réinstallation du serveur ; sinon, cela peut indiquer une attaque de l'homme du milieu). Les empreintes ne sont enregistrées que sur cette machine ; les adresses de bouclage (`localhost`, `127.x.x.x`, `::1`) ne sont pas vérifiées, sauf via un proxy. `off` : les clés d'hôte ne sont pas vérifiées (comportement antérieur à la version 3.7).",
   "config.watch.pollInterval.description": "Intervalle de sondage pour les observateurs du système de fichiers (en secondes)",
   "config.watch.largeDirThreshold.description": "Nombre d'entrées de répertoire au-dessus duquel l'observateur interroge 4× moins souvent afin de réduire l'utilisation du processeur et de la bande passante sur les grands listings",
   "config.workspace.connectBehavior.description": "Ce que fait Se connecter avec le dossier du serveur lorsque la fenêtre actuelle n'est pas un espace de travail Remote Bridge.",
@@ -65,6 +65,7 @@
   "config.search.maxResults.description": "Nombre maximal de correspondances affichées par une recherche côté serveur (Rechercher dans les fichiers distants) avant son arrêt.",
   "config.files.temporaryWritePermission.description": "Lorsque cette option est activée, l'extension ajoute temporairement l'autorisation d'écriture aux fichiers distants en lecture seule avant de les enregistrer, puis restaure les autorisations d'origine. Pris en charge pour SSH/SFTP et FTP/FTPS.",
 
+  "chat.participant.description": "Travaillez avec des serveurs distants — lire des fichiers, rechercher et exécuter des commandes (SSH/SFTP/FTP)",
   "chat.command.connect.description": "Se connecter à un serveur distant par nom",
   "chat.command.ls.description": "Lister les fichiers sur un serveur distant",
   "chat.command.status.description": "Afficher l'état de la connexion",

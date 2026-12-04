@@ -31,10 +31,17 @@ export interface SearchMatch {
     text: string;
     /** Match ranges in `text` as [start, end) UTF-16 offsets. */
     ranges: [number, number][];
+    /** UTF-16 offset in the original line where `text` starts (long lines are windowed). */
+    offset?: number;
 }
 
-/** Longest line text kept per match; longer lines are cut after the first match. */
+/** Longest line text kept per match; longer lines are cut to a window around the first match. */
 export const MAX_LINE_LENGTH = 1000;
+/** Characters kept before the first match when a long line is windowed. */
+const WINDOW_CONTEXT = 100;
+
+/** Most match ranges kept per line. */
+const MAX_RANGES = 100;
 
 const PROBE_MARKER = '__remote_bridge_search_probe__';
 
@@ -132,7 +139,9 @@ export const SEARCH_SHELL_COMMAND = 'sh -s';
  * remote process, and not every server supports SSH signals.
  */
 export function buildSearchScript(tool: SearchTool, query: RemoteSearchQuery, searchPath: string): string {
-    if (/[\x00-\x1f\x7f]/.test(query.pattern)) {
+    // A tab is harmless inside a single-quoted argument; line breaks and
+    // other control characters are not allowed.
+    if (/[\x00-\x08\x0a-\x1f\x7f]/.test(query.pattern)) {
         throw new Error('control characters');
     }
     const args: string[] = [];
@@ -141,9 +150,22 @@ export function buildSearchScript(tool: SearchTool, query: RemoteSearchQuery, se
         args.push(query.matchCase ? '--case-sensitive' : '--ignore-case');
         if (!query.isRegex) { args.push('--fixed-strings'); }
         if (query.wholeWord) { args.push('--word-regexp'); }
-        if (!query.useIgnoreFiles) { args.push('--no-ignore'); }
-        for (const glob of query.include) {
+        if (!query.useIgnoreFiles) {
+            args.push('--no-ignore');
+        } else {
+            // Like VS Code's search (search.useParentIgnoreFiles and
+            // search.useGlobalIgnoreFiles default to false).
+            args.push('--no-ignore-parent', '--no-ignore-global');
+        }
+        for (const raw of query.include) {
+            // A whitelist glob only matches files, so a folder (`src`,
+            // `src/utils`) also needs `glob/**` to include what is below it.
+            const glob = raw.replace(/\/+$/, '');
+            if (!glob) { continue; }
             args.push('--glob', esc(glob));
+            if (!glob.endsWith('/**')) {
+                args.push('--glob', esc(glob.includes('/') ? `${glob}/**` : `**/${glob}/**`));
+            }
         }
         for (const glob of ['.git', ...query.exclude]) {
             args.push('--glob', esc(`!${glob}`));
@@ -158,10 +180,11 @@ export function buildSearchScript(tool: SearchTool, query: RemoteSearchQuery, se
             // grep matches --include/--exclude against base names with
             // fnmatch (no `{a,b}`); the caller filters all results by the
             // full globs as well. Includes are passed on only when all of
-            // them are plain name globs — with a folder glob (`src/**`) among
-            // them grep would skip every other file.
+            // them are file name patterns (`*.ts`): a bare name such as `src`
+            // may be a folder, and with a folder glob (`src/**`) among them
+            // grep would skip every other file.
             const includeNames = query.include.map((glob) => glob.replace(/^(\*\*\/)+/, ''));
-            if (includeNames.every(isPlainNameGlob)) {
+            if (includeNames.length > 0 && includeNames.every(isFileNamePattern)) {
                 for (const name of includeNames) {
                     args.push(`--include=${esc(name)}`);
                 }
@@ -177,7 +200,9 @@ export function buildSearchScript(tool: SearchTool, query: RemoteSearchQuery, se
     }
     // Search `.` from inside the folder: ripgrep anchors path globs such as
     // `src/**` at the working directory. Result paths start with `./`.
-    args.push('-e', esc(query.pattern), '--', '.');
+    // Not esc(): a tab in the pattern is fine inside single quotes.
+    const pattern = tool !== 'rg' && query.isRegex ? toPosixRegex(query.pattern) : query.pattern;
+    args.push('-e', `'${pattern.replace(/'/g, "'\\''")}'`, '--', '.');
 
     const search = `${args.join(' ')} </dev/null`;
     const script = [
@@ -199,12 +224,74 @@ export function buildSearchScript(tool: SearchTool, query: RemoteSearchQuery, se
  * `vendor/**` → `node_modules`, `vendor`); `undefined` for path globs.
  */
 function excludeName(glob: string): string | undefined {
-    const stripped = glob.replace(/^(\*\*\/)+/, '').replace(/(\/\*\*)+$/, '').replace(/\/$/, '');
+    let stripped = glob.replace(/\/+$/, '');
+    const unanchored = /^(\*\*\/)+/.test(stripped);
+    stripped = stripped.replace(/^(\*\*\/)+/, '');
+    if (unanchored) {
+        stripped = stripped.replace(/(\/\*\*)+$/, '');
+    }
+    // A glob with a `/` (`vendor/**`) is anchored at the search root; grep
+    // would exclude that name at every depth, so leave it to the path filter.
     return isPlainNameGlob(stripped) ? stripped : undefined;
 }
 
 function isPlainNameGlob(glob: string): boolean {
     return glob.length > 0 && !/[/{}]/.test(glob);
+}
+
+/** A base-name pattern with a wildcard and an extension (`*.ts`, `*.min.js`). */
+function isFileNamePattern(glob: string): boolean {
+    return isPlainNameGlob(glob) && /[*?[]/.test(glob) && glob.includes('.');
+}
+
+/**
+ * Translate the JavaScript-style class escapes (`\d \D \s \S \w \W`) that
+ * POSIX ERE (`grep -E`) does not know. Other text is passed on unchanged.
+ */
+export function toPosixRegex(pattern: string): string {
+    const outside: Record<string, string> = {
+        d: '[0-9]', D: '[^0-9]', s: '[[:space:]]', S: '[^[:space:]]', w: '[[:alnum:]_]', W: '[^[:alnum:]_]',
+    };
+    const inside: Record<string, string> = { d: '0-9', s: '[:space:]', w: '[:alnum:]_' };
+    let result = '';
+    let inBracket = false;
+    for (let i = 0; i < pattern.length; i++) {
+        const ch = pattern[i];
+        if (inBracket) {
+            if (ch === '[' && pattern[i + 1] === ':') {
+                const close = pattern.indexOf(':]', i + 2);
+                if (close > 0) {
+                    result += pattern.slice(i, close + 2);
+                    i = close + 1;
+                    continue;
+                }
+            }
+            if (ch === '\\' && inside[pattern[i + 1]]) {
+                result += inside[pattern[i + 1]];
+                i++;
+                continue;
+            }
+            if (ch === ']') { inBracket = false; }
+            result += ch;
+        } else if (ch === '\\') {
+            const next = pattern[i + 1];
+            if (next !== undefined && outside[next]) {
+                result += outside[next];
+            } else {
+                result += next === undefined ? ch : ch + next;
+            }
+            i++;
+        } else if (ch === '[') {
+            inBracket = true;
+            result += ch;
+            // A `]` right after `[` or `[^` is a literal member.
+            if (pattern[i + 1] === '^') { result += '^'; i++; }
+            if (pattern[i + 1] === ']') { result += ']'; i++; }
+        } else {
+            result += ch;
+        }
+    }
+    return result;
 }
 
 // ─── Glob matching (for results grep could not filter) ──────────────
@@ -250,7 +337,12 @@ export function globToRegExp(glob: string): RegExp {
             source += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
         }
     }
-    return new RegExp(`^${source}$`);
+    try {
+        return new RegExp(`^${source}$`);
+    } catch {
+        // Unbalanced `{` or an out-of-order `[z-a]`: match the text literally.
+        return new RegExp(`^${glob.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+    }
 }
 
 /**
@@ -258,8 +350,11 @@ export function globToRegExp(glob: string): RegExp {
  * ripgrep, a glob without `/` matches the base name or any folder name.
  */
 export function createPathFilter(include: readonly string[], exclude: readonly string[]): (relativePath: string) => boolean {
-    const compile = (glob: string) => {
-        const regex = globToRegExp(glob.replace(/^\.\//, ''));
+    const compile = (rawGlob: string) => {
+        // `/src/**` is anchored at the root and `src/` names a folder; the
+        // paths tested here are relative to the root without a leading `/`.
+        const glob = rawGlob.replace(/^\.\//, '').replace(/\/+$/, '');
+        const regex = globToRegExp(glob.replace(/^\/+/, ''));
         const anySegment = !glob.includes('/');
         return (path: string) => {
             if (regex.test(path)) {
@@ -345,10 +440,26 @@ export function parseRgJsonLine(line: string): SearchMatch | undefined {
         return undefined;
     }
     // Submatch offsets are UTF-8 byte offsets into `lines`.
-    const toUtf16 = (byteOffset: number) => lines.bytes.subarray(0, byteOffset).toString('utf8').length;
-    const ranges = (data.submatches ?? []).map(
-        ({ start, end }) => [toUtf16(start), toUtf16(end)] as [number, number]
-    );
+    // Convert incrementally (offsets ascend) and cap the submatches: a huge
+    // single line can have 100k of them.
+    const ascii = lines.bytes.length === lines.text.length;
+    let lastByte = 0;
+    let lastUtf16 = 0;
+    const toUtf16 = (byteOffset: number) => {
+        if (ascii) {
+            return byteOffset;
+        }
+        if (byteOffset < lastByte) {
+            return lines.bytes.subarray(0, byteOffset).toString('utf8').length;
+        }
+        lastUtf16 += lines.bytes.subarray(lastByte, byteOffset).toString('utf8').length;
+        lastByte = byteOffset;
+        return lastUtf16;
+    };
+    const ranges: [number, number][] = [];
+    for (const { start, end } of (data.submatches ?? []).slice(0, MAX_RANGES)) {
+        ranges.push([toUtf16(start), toUtf16(end)]);
+    }
     return finishMatch(path.text, data.line_number, lines.text, ranges);
 }
 
@@ -377,13 +488,17 @@ export function parseGrepPlainLine(line: string, highlight: RegExp | undefined):
 function finishMatch(path: string, line: number, rawText: string, ranges: [number, number][]): SearchMatch {
     let text = rawText.replace(/\r?\n$/, '').replace(/\r$/, '');
     let kept = ranges.filter(([start, end]) => end > start && start < text.length);
+    let offset = 0;
     if (text.length > MAX_LINE_LENGTH) {
-        const firstEnd = kept[0]?.[1] ?? 0;
-        const cut = Math.max(MAX_LINE_LENGTH, Math.min(firstEnd, text.length));
-        text = text.slice(0, cut);
-        kept = kept.filter(([start]) => start < cut).map(([start, end]) => [start, Math.min(end, cut)]);
+        // Keep a bounded window that starts shortly before the first match.
+        offset = Math.max(0, (kept[0]?.[0] ?? 0) - WINDOW_CONTEXT);
+        const cut = offset + MAX_LINE_LENGTH;
+        text = text.slice(offset, cut);
+        kept = kept
+            .filter(([start]) => start < cut)
+            .map(([start, end]) => [start - offset, Math.min(end, cut) - offset]);
     }
-    return { path, line, text, ranges: kept };
+    return offset > 0 ? { path, line, text, ranges: kept, offset } : { path, line, text, ranges: kept };
 }
 
 /**

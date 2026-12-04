@@ -50,12 +50,15 @@ export class PuTTYImporter {
 
         let sessionNames: string[];
         try {
-            const raw = cp.execSync(`reg query "${regKey}"`, { encoding: 'utf8' });
+            const raw = cp.execFileSync('reg', ['query', regKey], { encoding: 'utf8' });
+            // reg.exe prints subkeys with the expanded hive name
+            // (HKEY_CURRENT_USER\...), so normalise it before comparing.
+            const prefix = (regKey + '\\').toLowerCase();
             sessionNames = raw
                 .split(/\r?\n/)
-                .map((l) => l.trim())
-                .filter((l) => l.startsWith(regKey + '\\'))
-                .map((l) => l.slice(regKey.length + 1).trim())
+                .map((l) => l.trim().replace(/^HKEY_CURRENT_USER\\/i, 'HKCU\\'))
+                .filter((l) => l.toLowerCase().startsWith(prefix))
+                .map((l) => l.slice(prefix.length).trim())
                 .filter(Boolean);
         } catch {
             result.errors.push(
@@ -131,13 +134,11 @@ export class PuTTYImporter {
 
         for (const encoded of entries) {
             const filePath = path.join(sessionsDir, encoded);
-            const stat = fs.statSync(filePath);
-            if (!stat.isFile()) {
-                continue;
-            }
-
             const sessionName = this._decodeSessionName(encoded);
             try {
+                if (!fs.statSync(filePath).isFile()) {
+                    continue;
+                }
                 const content = readImportFileSync(filePath, 1 * 1024 * 1024);
                 // Session files have no section headers — wrap in a synthetic section
                 const values = parseIni(`[session]\n${content}`)['session'] ?? {};
@@ -177,25 +178,32 @@ export class PuTTYImporter {
             return;
         }
 
-        const host = (values.HostName ?? values.hostname ?? '').trim();
+        let host = (values.HostName ?? values.hostname ?? '').trim();
+        let hostUser = '';
+        // PuTTY accepts "user@host" in the Host Name box and stores it verbatim.
+        const atIdx = host.lastIndexOf('@');
+        if (atIdx >= 0) {
+            hostUser = host.slice(0, atIdx).trim();
+            host = host.slice(atIdx + 1).trim();
+        }
         if (!host) {
             result.skipped++;
             return;
         }
 
-        const port = parseInt(values.PortNumber ?? values.portnumber ?? '22', 10) || DEFAULT_PORTS.ssh;
-        const username = (values.UserName ?? values.username ?? '').trim();
+        const port = this._parseNumber(values.PortNumber ?? values.portnumber ?? '22') || DEFAULT_PORTS.ssh;
+        const username = (values.UserName ?? values.username ?? '').trim() || hostUser;
         const remotePath = (values.RemoteDirectory ?? values.remotedirectory ?? '/').trim() || '/';
-        const keepAlive = parseInt(values.TCPKeepalives ?? values.tcpkeepalives ?? '0', 10) ? 10 : 0;
+        const keepAlive = this._parseNumber(values.TCPKeepalives ?? values.tcpkeepalives ?? '0') ? 10 : 0;
 
         // Determine auth method
         let authMethod: ConnectionConfig['authMethod'] = 'password';
         const keyFile = (values.PublicKeyFile ?? values.publickeyfile ?? '').trim();
-        const agentFwd = (values.AgentFwd ?? values.agentfwd ?? '0').trim();
+        const agentFwd = this._parseNumber(values.AgentFwd ?? values.agentfwd ?? '0');
 
         if (keyFile) {
             authMethod = 'key';
-        } else if (agentFwd === '1') {
+        } else if (agentFwd === 1) {
             authMethod = 'agent';
         }
 
@@ -221,6 +229,13 @@ export class PuTTYImporter {
         }
 
         result.imported.push(connection as ConnectionConfig);
+    }
+
+    /** Parse a number that may be decimal (files) or `0x`-prefixed hex (REG_DWORD from `reg query`). */
+    private _parseNumber(value: string): number {
+        const v = value.trim();
+        const n = /^0x[0-9a-f]+$/i.test(v) ? parseInt(v, 16) : parseInt(v, 10);
+        return Number.isNaN(n) ? 0 : n;
     }
 
     /** Decode URL-encoded PuTTY session names (e.g., `My%20Server` → `My Server`). */

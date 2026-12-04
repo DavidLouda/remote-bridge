@@ -2,7 +2,7 @@
   "name": "remote-bridge",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "publisher": "DavidLouda",
   "author": {
     "name": "David Louda"
@@ -10,7 +10,7 @@
   "license": "MIT",
   "icon": "resources/Logo.png",
   "engines": {
-    "vscode": "^1.93.0"
+    "vscode": "^1.95.0"
   },
   "categories": [
     "Other"
@@ -567,12 +567,6 @@
         }
       ]
     },
-    "submenus": [
-      {
-        "id": "remoteBridge.importSubmenu",
-        "label": "%submenu.import.label%"
-      }
-    ],
     "configuration": {
       "title": "Remote Bridge",
       "properties": {
@@ -607,7 +601,18 @@
         "remoteBridge.security.syncConnections": {
           "type": "boolean",
           "default": false,
+          "scope": "application",
           "description": "%config.security.syncConnections.description%"
+        },
+        "remoteBridge.security.hostKeyVerification": {
+          "type": "string",
+          "enum": [
+            "tofu",
+            "off"
+          ],
+          "default": "tofu",
+          "scope": "application",
+          "markdownDescription": "%config.security.hostKeyVerification.description%"
         },
         "remoteBridge.watch.pollInterval": {
           "type": "number",
@@ -626,6 +631,7 @@
         "remoteBridge.files.temporaryWritePermission": {
           "type": "boolean",
           "default": false,
+          "scope": "application",
           "description": "%config.files.temporaryWritePermission.description%"
         },
         "remoteBridge.workspace.connectBehavior": {
@@ -698,7 +704,7 @@
       {
         "name": "remote-bridge_readFile",
         "displayName": "%tool.readFile.displayName%",
-        "modelDescription": "IMPORTANT: Use this tool ONLY for reading files on remote servers (connected via Remote Bridge). Do NOT use for local files or VS Code internal files — use native VS Code tools for those. When the workspace contains remote-bridge:// files, use this tool — it runs server-side (SSH) and is much faster than the filesystem provider. The `path` parameter must be an absolute server path (e.g. /www/mysite/file.php), NOT a remote-bridge:// URI. In default mode, paths outside the workspace root are rejected; in Full SSH Access mode (per-connection Advanced setting), any path on the server is allowed.\n\nIn default mode: NEVER use runCommand with grep, cat, head, tail, or sed to read or search files — this tool covers all those use cases natively. In Full SSH Access mode: runCommand with read commands is also allowed.\n\nReads the content of a file on a remote server. Supports four modes:\n\n**Search within file (PREFERRED for large files):** Provide `search` to find all occurrences of a text/regex pattern within the file. This REPLACES grep — do NOT run grep via runCommand. Supports full regex including alternation (e.g. search: 'img|overflow|max-width'). Returns matching lines with line numbers and optional context lines around each match. Use `maxResults` to limit output (default: 50). On SSH, runs grep server-side — only matches are transferred, not the whole file.\n\n**Line range:** Provide `startLine` and/or `endLine` for partial reading. On SSH only the requested lines are transferred.\n\n**Tail (last N lines):** Provide `tail` to read the last N lines. Useful for logs, appending context, or seeing end of file. On SSH uses tail server-side.\n\n**Full read:** Provide only `path` to read the entire file. Files over 2000 lines are automatically truncated to the first 200 lines. To force reading the entire file without truncation, set `startLine: 1` (without `endLine`). Prefer search mode for large files when looking for specific content.\n\nAll modes return line numbers and total line count to help plan further reads or writes.",
+        "modelDescription": "IMPORTANT: Use this tool ONLY for reading files on remote servers (connected via Remote Bridge). Do NOT use for local files or VS Code internal files — use native VS Code tools for those. When the workspace contains remote-bridge:// files, use this tool — it runs server-side (SSH) and is much faster than the filesystem provider. The `path` parameter must be an absolute server path (e.g. /www/mysite/file.php), NOT a remote-bridge:// URI. In default mode, paths are expected to stay within the workspace root; in Full SSH Access mode (per-connection Advanced setting), any path on the server is allowed.\n\nIn default mode: NEVER use runCommand with grep, cat, head, tail, or sed to read or search files — this tool covers all those use cases natively. In Full SSH Access mode: runCommand with read commands is also allowed.\n\nReads the content of a file on a remote server. Supports four modes:\n\n**Search within file (PREFERRED for large files):** Provide `search` to find all occurrences of a text/regex pattern within the file. This REPLACES grep — do NOT run grep via runCommand. Supports full regex including alternation (e.g. search: 'img|overflow|max-width'). Returns matching lines with line numbers and optional context lines around each match. Use `maxResults` to limit output (default: 50). On SSH, runs grep server-side — only matches are transferred, not the whole file.\n\n**Line range:** Provide `startLine` and/or `endLine` for partial reading. On SSH only the requested lines are transferred.\n\n**Tail (last N lines):** Provide `tail` to read the last N lines. Useful for logs, appending context, or seeing end of file. On SSH uses tail server-side.\n\n**Full read:** Provide only `path` to read the entire file. Files over 2000 lines are automatically truncated to a preview of the first 50 lines. To force reading the entire file without truncation, set `startLine: 1` (without `endLine`). Files over 20 MB cannot be read in full: use `startLine`/`endLine`, `tail` or `search`. Prefer search mode for large files when looking for specific content.\n\nAll modes return line numbers and total line count to help plan further reads or writes.",
         "canBeReferencedInPrompt": true,
         "toolReferenceName": "remoteRead",
         "icon": "$(file-code)",
@@ -747,7 +753,7 @@
       {
         "name": "remote-bridge_searchFiles",
         "displayName": "%tool.searchFiles.displayName%",
-        "modelDescription": "IMPORTANT: Use this tool ONLY for searching files on remote servers (connected via Remote Bridge). Do NOT use for local files — use native search tools for those. When searching remote-bridge:// workspace files, use this tool — it runs grep/find server-side and is much faster than client-side search. The `path` parameter must be an absolute server path (e.g. /www/mysite), NOT a remote-bridge:// URI. In default mode, paths outside the workspace root are rejected; in Full SSH Access mode (per-connection Advanced setting), any path on the server is allowed.\n\nUnified search tool for remote servers. Works on all protocols (SSH, SFTP, FTP, FTPS).\n\nTwo modes — use EXACTLY ONE:\n\n**Content search** (set `pattern`, optionally `namePattern` to filter file types):\nSearches file contents using grep (SSH/SFTP) or local scan (FTP). Returns `path:line:content`. Supports regex, context lines, case sensitivity.\nExample: find all uses of \"totp\" in .js files → pattern=\"totp\", namePattern=\"*.js\"\nMulti-pattern: use regex alternation → pattern=\"class1|class2|class3\"\nTo search a single known file: set `path` to its parent directory and `namePattern` to the exact filename (e.g. path=\"/www/mysite/css\", namePattern=\"mobile.css\", pattern=\"shipping\").\n\n**File name search** (set `namePattern` only, no `pattern`):\nFinds files/directories by name glob. Returns matching paths. Supports type filter and excludePattern.\nExample: find all PHP files → namePattern=\"*.php\"\n\n`excludePattern`: excludes matching directory names in both modes (e.g. excludePattern=\"2026\" skips the 2026 folder).\n\nTo search within a SINGLE already-known file, use readFile with `search` instead.",
+        "modelDescription": "IMPORTANT: Use this tool ONLY for searching files on remote servers (connected via Remote Bridge). Do NOT use for local files — use native search tools for those. When searching remote-bridge:// workspace files, use this tool — it runs grep/find server-side and is much faster than client-side search. The `path` parameter must be an absolute server path (e.g. /www/mysite), NOT a remote-bridge:// URI. In default mode, paths are expected to stay within the workspace root; in Full SSH Access mode (per-connection Advanced setting), any path on the server is allowed.\n\nUnified search tool for remote servers. Works on all protocols (SSH, SFTP, FTP, FTPS).\n\nTwo modes — use EXACTLY ONE:\n\n**Content search** (set `pattern`, optionally `namePattern` to filter file types):\nSearches file contents using grep (SSH/SFTP) or local scan (FTP). Returns `path:line:content`. Supports regex, context lines, case sensitivity.\nExample: find all uses of \"totp\" in .js files → pattern=\"totp\", namePattern=\"*.js\"\nMulti-pattern: use regex alternation → pattern=\"class1|class2|class3\"\nTo search a single known file: set `path` to its parent directory and `namePattern` to the exact filename (e.g. path=\"/www/mysite/css\", namePattern=\"mobile.css\", pattern=\"shipping\").\n\n**File name search** (set `namePattern` only, no `pattern`):\nFinds files/directories by name glob. Returns matching paths. Supports type filter and excludePattern.\nExample: find all PHP files → namePattern=\"*.php\"\n\n`excludePattern`: excludes matching directory names in both modes (e.g. excludePattern=\"2026\" skips the 2026 folder).\n\nTo search within a SINGLE already-known file, use readFile with `search` instead.",
         "canBeReferencedInPrompt": true,
         "toolReferenceName": "remoteSearch",
         "icon": "$(search)",
@@ -805,7 +811,7 @@
       {
         "name": "remote-bridge_runCommand",
         "displayName": "%tool.runCommand.displayName%",
-        "modelDescription": "Executes a shell command on a remote server via SSH. Returns stdout and stderr. Only for SSH/SFTP connections. Prefer remoteRead/remoteSearch for file reading and searching when possible. For other tasks (builds, tests, service management, package management, diagnostics, file modifications): use this tool. Command restrictions are enforced at runtime by the extension — if a command is not allowed on this connection, the result will contain guidance on the correct approach instead of executing. Do not self-limit based on assumptions about the connection mode; just invoke the command and the extension will handle permissions. Destructive commands (halt, shutdown, reboot, rm -rf /, mkfs, dd, iptables -F) are always blocked.",
+        "modelDescription": "Executes a shell command on a remote server via SSH. Returns stdout and stderr. Only for SSH/SFTP connections. Prefer remoteRead/remoteSearch for file reading and searching when possible. For other tasks (builds, tests, service management, package management, diagnostics, file modifications): use this tool. The extension applies best-effort command filtering and always asks the user for confirmation before running a command; if a command is filtered on this connection, the result will contain guidance on the correct approach instead of executing. Do not self-limit based on assumptions about the connection mode; just invoke the command and the extension will handle it. Avoid destructive commands (halt, shutdown, reboot, rm -rf /, mkfs, dd, iptables -F).",
         "canBeReferencedInPrompt": true,
         "toolReferenceName": "remoteRun",
         "icon": "$(terminal)",
@@ -885,14 +891,13 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
-    "lint": "eslint src --ext ts",
     "package": "vsce package",
     "publish": "vsce publish",
     "l10n:export": "npx @vscode/l10n-dev export -o ./l10n ./src",
     "l10n:pseudo": "npx @vscode/l10n-dev generate-pseudo -o ./l10n ./l10n/bundle.l10n.json ./package.nls.json",
     "compile": "tsc -p ./",
     "typecheck": "tsc -p ./ --noEmit",
-    "prepackage": "npm run build"
+    "vscode:prepublish": "node esbuild.mjs --production"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

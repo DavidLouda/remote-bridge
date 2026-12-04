@@ -50,13 +50,13 @@
   "command.filterConnections.title": "Wyszukaj połączenia",
   "command.changePermissions.title": "Zmień uprawnienia",
 
-  "submenu.import.label": "Import",
 
   "config.cache.ttl.description": "Czas ważności wpisów katalogowych i atrybutów plików w pamięci podręcznej (w sekundach)",
   "config.cache.maxSize.description": "Maksymalny rozmiar pamięci podręcznej zawartości plików (w MB)",
   "config.pool.idleTimeout.description": "Czas w minutach przed zamknięciem nieaktywnych połączeń",
   "config.pool.maxConnections.description": "Maksymalna liczba jednoczesnych połączeń",
   "config.security.syncConnections.description": "(Beta) Dołącza dane uwierzytelniające do zaszyfrowanego magazynu, aby połączenia (w tym hasła) były synchronizowane między urządzeniami przez funkcję synchronizacji ustawień VS Code. Wymaga włączonego szyfrowania hasłem głównym. Na wszystkich urządzeniach musi być ustawione to samo hasło główne. Uwaga: ta funkcja może nie działać niezawodnie we wszystkich scenariuszach i zależy od aktywnej i poprawnie działającej synchronizacji VS Code.",
+  "config.security.hostKeyVerification.description": "**Weryfikacja klucza hosta** dla połączeń SSH, także przez hosty pośredniczące (jump host). `tofu` (domyślnie): zaufanie przy pierwszym użyciu — odcisk klucza hosta serwera jest po cichu zapamiętywany przy pierwszym połączeniu. Jeśli znany serwer przedstawi później inny klucz, połączenie zostanie odrzucone, a w ostrzeżeniu możesz wybrać **Zaufaj nowemu kluczowi** (oczekiwane po ponownej instalacji serwera; w przeciwnym razie może to oznaczać atak man-in-the-middle). Odciski są przechowywane tylko na tym komputerze; adresy pętli zwrotnej (`localhost`, `127.x.x.x`, `::1`) nie są sprawdzane, chyba że połączenie idzie przez proxy. `off`: klucze hosta nie są weryfikowane (zachowanie sprzed wersji 3.7).",
   "config.watch.pollInterval.description": "Interwał odpytywania dla obserwatorów systemu plików (w sekundach)",
   "config.watch.largeDirThreshold.description": "Liczba wpisów katalogu, powyżej której obserwator sonduje 4× rzadziej, aby zmniejszyć użycie procesora i przepustowości przy dużych listach",
   "config.workspace.connectBehavior.description": "Co polecenie Połącz robi z folderem serwera, gdy bieżące okno nie jest obszarem roboczym Remote Bridge.",
@@ -65,6 +65,7 @@
   "config.search.maxResults.description": "Maksymalna liczba dopasowań wyświetlanych przez wyszukiwanie po stronie serwera (Przeszukaj pliki zdalne) przed zatrzymaniem.",
   "config.files.temporaryWritePermission.description": "Gdy włączone, rozszerzenie tymczasowo dodaje uprawnienie do zapisu do zdalnych plików tylko do odczytu przed zapisem, a następnie przywraca oryginalne uprawnienia. Obsługiwane dla SSH/SFTP i FTP/FTPS.",
 
+  "chat.participant.description": "Praca ze zdalnymi serwerami — odczyt plików, wyszukiwanie i uruchamianie poleceń (SSH/SFTP/FTP)",
   "chat.command.connect.description": "Połącz się ze zdalnym serwerem po nazwie",
   "chat.command.ls.description": "Wyświetl pliki na zdalnym serwerze",
   "chat.command.status.description": "Pokaż stan połączenia",

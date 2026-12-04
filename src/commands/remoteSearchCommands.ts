@@ -111,6 +111,17 @@ export function registerRemoteSearch(
         }
     };
 
+    const clearResults = () => {
+        running?.cancel();
+        running = undefined;
+        setRunning(false);
+        last = undefined;
+        provider.clear();
+        view.message = undefined;
+        view.description = undefined;
+        setHasResults(false);
+    };
+
     const searchCommand = async (arg?: vscode.Uri | ConnectionNode) => {
         const target = await resolveTarget(arg, connectionManager, connectionPool);
         if (!target) {
@@ -127,22 +138,20 @@ export function registerRemoteSearch(
         vscode.commands.registerCommand('remoteBridge.searchInFolder', searchCommand),
         vscode.commands.registerCommand('remoteBridge.searchRefresh', async () => {
             if (last) {
-                await run(last.target, last.query);
+                // The connection may have been edited or removed since.
+                const connection = connectionManager.getConnection(last.target.connection.id);
+                if (!connection) {
+                    vscode.window.showErrorMessage(vscode.l10n.t('Connection not found: {0}', last.target.connection.id));
+                    clearResults();
+                    return;
+                }
+                await run({ ...last.target, connection }, last.query);
             }
         }),
         vscode.commands.registerCommand('remoteBridge.searchCancel', () => {
             running?.cancel();
         }),
-        vscode.commands.registerCommand('remoteBridge.searchClear', () => {
-            running?.cancel();
-            running = undefined;
-            setRunning(false);
-            last = undefined;
-            provider.clear();
-            view.message = undefined;
-            view.description = undefined;
-            setHasResults(false);
-        }),
+        vscode.commands.registerCommand('remoteBridge.searchClear', clearResults),
         // A connection's settings may have changed (OS, protocol): re-detect tools.
         connectionManager.onDidChange(() => {
             for (const connection of connectionManager.getConnections()) {
@@ -281,8 +290,8 @@ async function promptQuery(context: vscode.ExtensionContext, target: SearchTarge
                 input.validationMessage = vscode.l10n.t('Enter text to search for.');
                 return;
             }
-            if (/[\x00-\x1f\x7f]/.test(value)) {
-                input.validationMessage = vscode.l10n.t('Line breaks and tabs are not supported in the search text.');
+            if (/[\x00-\x08\x0a-\x1f\x7f]/.test(value)) {
+                input.validationMessage = vscode.l10n.t('Line breaks are not supported in the search text.');
                 return;
             }
             resolve(value);
@@ -328,7 +337,7 @@ function selectedText(): string | undefined {
     }
     // Indentation around a selected line is not part of what to search for.
     const text = editor.document.getText(editor.selection).trim();
-    return text && !/[\x00-\x1f\x7f]/.test(text) ? text : undefined;
+    return text && !/[\x00-\x08\x0a-\x1f\x7f]/.test(text) ? text : undefined;
 }
 
 /** `files.exclude` and `search.exclude` globs that are switched on. */
@@ -350,7 +359,7 @@ function defaultExcludes(scope: vscode.Uri): string[] {
 function describeOutcome(
     matchCount: number,
     fileCount: number,
-    outcome: { truncated: boolean; cancelled: boolean; partial: boolean; error?: string },
+    outcome: { truncated: boolean; cancelled: boolean; partial: boolean; interrupted?: boolean; error?: string },
     maxResults: number
 ): string {
     if (outcome.error && matchCount === 0) {
@@ -364,6 +373,9 @@ function describeOutcome(
     }
     if (outcome.truncated) {
         message += ' ' + vscode.l10n.t('Only the first {0} results are shown; refine the search.', String(maxResults));
+    }
+    if (outcome.interrupted) {
+        message += ' ' + vscode.l10n.t('The search was interrupted (connection lost?); the results may be incomplete.');
     }
     if (outcome.partial) {
         message += ' ' + vscode.l10n.t('Some files or folders could not be read.');

@@ -101,7 +101,7 @@ Chat participant `@bridge` with commands:
 - **Read/search commands redirected** — `grep`, `cat`, `head`, `tail`, `find` and similar are blocked and the agent is directed to use `#remoteRead` / `#remoteSearch` instead.
 - **SSH write commands blocked** — `echo >`, `sed -i`, `tee`, `python3 -c` are blocked; file editing uses VS Code's native tools on `remote-bridge://` workspace files.
 
-**Full SSH Access mode** (opt-in per connection): when enabled in the connection's Advanced settings, the agent can read, search, and write using direct shell commands anywhere on the server. Only destructive commands stay blocked. Intended for server administration tasks where the workspace-only restriction would be too limiting.
+**Full SSH Access mode** (opt-in per connection): when enabled in the connection's Advanced settings, the agent can read, search, and write using direct shell commands anywhere on the server. Destructive commands are filtered on a best-effort basis and every command still asks for confirmation. Intended for server administration tasks where the workspace-only restriction would be too limiting.
 
 > **Note:** All Remote Bridge tools are available **only in Agent mode**, the Copilot mode where the model autonomously executes multi-step tasks. In Ask, Edit, and Plan modes the tools are not invoked and will not appear. The `@bridge` chat participant and its commands (`/connect`, `/ls`, `/status`) work in any chat mode.
 
@@ -130,7 +130,7 @@ VS Code automatically selects the localization matching your display language.
 
 ## Requirements
 
-- **VS Code** `1.93.0` or later
+- **VS Code** `1.95.0` or later
 - For SSH/SFTP connections: an accessible SSH server
 - For FTP/FTPS: an accessible FTP server
 
@@ -187,7 +187,7 @@ When adding or editing a connection, you'll see a form with these sections:
 - **Allow self-signed TLS certificates** (FTPS only) — disables certificate verification; use only for servers with self-signed or invalid certs. The default is strict verification.
 - **Jump Host (ProxyJump)** (SSH/SFTP only, Beta) — connect through a bastion / jump host using SSH port forwarding. Supports Password, Private Key, and SSH Agent authentication on the jump host. Cannot be combined with Proxy.
 - **Custom SSH algorithms** (SSH/SFTP only) — for legacy servers that need key exchange, cipher, host key or MAC algorithms that are not offered by default. Uses OpenSSH syntax: `+name` adds to the defaults, `-name` removes (wildcards allowed), `^name` moves to the front, and a plain comma-separated list replaces the defaults. Example: key exchange `+diffie-hellman-group-exchange-sha1`, ciphers `+3des-cbc`. Not applied to the jump host.
-- **Full SSH Access** (SSH/SFTP only) — allows the AI agent (`@bridge`) to read, search, and run commands outside the configured workspace root. Useful for server administration tasks: installing packages, editing system config files, managing services. Destructive commands remain blocked.
+- **Full SSH Access** (SSH/SFTP only) — allows the AI agent (`@bridge`) to read, search, and run commands outside the configured workspace root. Useful for server administration tasks: installing packages, editing system config files, managing services. Command filtering is best-effort and every command still asks for confirmation.
 - **Default permissions** — configure per-connection Unix permissions for newly created files and directories using a checkbox matrix. Leave all boxes unchecked to use the server default (`umask`).
 
 > **Tip:** Some shared hostings deny browsing `/` over SFTP even though login succeeds. In that case, use **Detect** next to **Remote Path** to fill the session's accessible home or login directory automatically.
@@ -408,6 +408,7 @@ If the backup was created with a different master password (e.g., after a passwo
 | `remoteBridge.pool.idleTimeout` | `10` | Idle connection timeout (currently implemented in minutes) |
 | `remoteBridge.pool.maxConnections` | `10` | Maximum concurrent connections |
 | `remoteBridge.security.syncConnections` | `false` | Sync encrypted connections across devices via VS Code Settings Sync (requires master password) |
+| `remoteBridge.security.hostKeyVerification` | `tofu` | SSH host key verification. `tofu` (default) remembers each server's host key silently on the first connection and refuses the connection with a warning offering **Trust New Key** if a known server later presents a different key; loopback addresses (`localhost`, `127.x.x.x`, `::1`) are not checked unless reached through a proxy. `off` disables the check (behaviour before 3.7) |
 | `remoteBridge.watch.pollInterval` | `5` | File system watcher polling interval (seconds) |
 | `remoteBridge.files.temporaryWritePermission` | `false` | Temporarily adds write permission to read-only remote files before saving, then restores the original permissions |
 | `remoteBridge.workspace.connectBehavior` | `openRemoteBridgeWorkspace` | What **Connect** does when the window is not a Remote Bridge workspace: open a Remote Bridge workspace for the server, or `addToCurrentWorkspace` |

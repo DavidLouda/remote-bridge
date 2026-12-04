@@ -36,6 +36,9 @@ export interface SyncLoadResult {
     foldersAdded: number;
     foldersRemoved: number;
     source: 'remote' | 'local' | 'merge' | 'fresh' | 'none';
+    /** True when the merged store differs from the persisted blob (local-only items or
+     *  tombstones won the merge), so the caller must save to push it back. */
+    needsWriteBack?: boolean;
 }
 
 /**
@@ -51,17 +54,54 @@ export class ConnectionManager implements vscode.Disposable {
     /** Monotonic counter incremented on every synchronous in-memory mutation so that a
      *  concurrent load() can detect it was pre-empted and must not overwrite fresh data. */
     private _storeVersion = 0;
+    /** True while the in-memory store was dropped because the encryption service locked. */
+    private _droppedOnLock = false;
+    private readonly _lockSubscription: vscode.Disposable;
     /** Serial queue that prevents concurrent load() / explicit save() calls. */
     private _lockQueue: Promise<void> = Promise.resolve();
 
     private readonly _onDidChange = new vscode.EventEmitter<void>();
     readonly onDidChange = this._onDidChange.event;
 
+    private readonly _onDidUpdateConnection = new vscode.EventEmitter<{ previous: ConnectionConfig; current: ConnectionConfig }>();
+    /** Fired after updateConnection() saved, with the configuration before and after the edit. */
+    readonly onDidUpdateConnection = this._onDidUpdateConnection.event;
+
     constructor(
         private readonly _encryption: EncryptionService,
         private readonly _secrets: vscode.SecretStorage,
         private readonly _backup?: BackupService
-    ) {}
+    ) {
+        // Locking only zeroes the key; drop the decrypted store too so nothing keeps
+        // serving (or mutating) connections while the master password is not entered.
+        this._lockSubscription = this._encryption.onDidLock(() => {
+            if (!this._encryption.isEnabled()) {
+                return;
+            }
+            if (this._store && !this._pendingLocalStore &&
+                (this._store.connections.length > 0 || this._store.folders.length > 0)) {
+                this._pendingLocalStore = this._store; // kept for the merge after re-unlock
+            }
+            this._store = null;
+            this._droppedOnLock = true;
+            this._onDidChange.fire();
+        });
+    }
+
+    /** Throws when master-password encryption is on and the store is locked. */
+    private _assertWritable(): void {
+        if (this._encryption.isEnabled() && !this._encryption.isUnlocked()) {
+            throw new Error(vscode.l10n.t('The connection store is locked \u2014 unlock it with your master password first.'));
+        }
+    }
+
+    /** Store for read-only accessors: empty (not an error) while the store is locked. */
+    private _readStore(): ConnectionStore {
+        if (this._droppedOnLock && !this._store) {
+            return { version: CONNECTION_STORE_VERSION, folders: [], connections: [] };
+        }
+        return this._requireStore();
+    }
 
     /**
      * Acquire the serial lock. Prevents concurrent load() and explicit save() calls.
@@ -118,10 +158,23 @@ export class ConnectionManager implements vscode.Disposable {
             const remote = await this._encryption.loadStore();
 
             // 3. Determine the candidate store to apply.
+            if (this._encryption.isEnabled() && !this._encryption.isUnlocked()) {
+                // loadStore() locked the service (remote password change): do not repopulate
+                // the dropped store; the local shadow stays pending for the re-unlock merge.
+                if (!this._store) {
+                    // Read accessors serve an empty list while locked instead of throwing.
+                    this._droppedOnLock = true;
+                }
+                this._loaded = true;
+                this._onDidChange.fire();
+                return undefined;
+            }
+
             let candidate: ConnectionStore | null = null;
             let shouldRestoreSecrets = false;
             let forceOverwriteSecrets = false;
             let source: SyncLoadResult['source'] = 'none';
+            let needsWriteBack = false;
 
             if (remote && localSource && this._isSyncEnabled()) {
                 try {
@@ -129,6 +182,7 @@ export class ConnectionManager implements vscode.Disposable {
                     shouldRestoreSecrets = true;
                     forceOverwriteSecrets = true;
                     source = 'merge';
+                    needsWriteBack = this._differsFromRemote(candidate, remote);
                 } catch {
                     // Merge threw unexpectedly — keep existing in-memory data.
                     this._pendingLocalStore = null;
@@ -162,8 +216,10 @@ export class ConnectionManager implements vscode.Disposable {
 
             // Safety guard: don't silently replace a non-empty store with an empty candidate
             // (guards against corrupt or incomplete sync data arriving before the real payload).
+            // A merge result can legitimately be empty when remote tombstones delete every
+            // item, so the guard only applies to unmerged candidates.
             const prevHasData = prevConnIds.size > 0 || prevFolderIds.size > 0;
-            if (candidate !== null && prevHasData &&
+            if (candidate !== null && source !== 'merge' && prevHasData &&
                 candidate.connections.length === 0 && candidate.folders.length === 0) {
                 this._pendingLocalStore = null;
                 this._loaded = true;
@@ -173,8 +229,19 @@ export class ConnectionManager implements vscode.Disposable {
 
             if (candidate !== null) {
                 this._store = candidate;
+                this._droppedOnLock = false;
                 if (shouldRestoreSecrets) {
                     await this._restoreSecretsFromStore(forceOverwriteSecrets);
+                }
+                if (source === 'merge') {
+                    // Connections removed by the merge (deleted on another device) must not
+                    // leave their secrets behind in SecretStorage.
+                    const keptIds = new Set(candidate.connections.map(c => c.id));
+                    for (const id of prevConnIds) {
+                        if (!keptIds.has(id)) {
+                            await this._deleteSecrets(id);
+                        }
+                    }
                 }
             }
             // else: keep existing in-memory data (load failed but we have something)
@@ -199,7 +266,7 @@ export class ConnectionManager implements vscode.Disposable {
             const foldersAdded   = [...newFolderIds].filter(id => !prevFolderIds.has(id)).length;
             const foldersRemoved = [...prevFolderIds].filter(id => !newFolderIds.has(id)).length;
 
-            return { connectionsAdded, connectionsUpdated, connectionsRemoved, foldersAdded, foldersRemoved, source };
+            return { connectionsAdded, connectionsUpdated, connectionsRemoved, foldersAdded, foldersRemoved, source, needsWriteBack };
         });
     }
 
@@ -216,9 +283,30 @@ export class ConnectionManager implements vscode.Disposable {
      * Internal (unlocked) save — called directly by mutation methods that
      * already hold a version-counter guard against concurrent load() interference.
      */
-    private async _saveCore(): Promise<void> {
+    private async _saveCore(mergeWithPersisted = true): Promise<void> {
         if (!this._store) {
             return;
+        }
+
+        // With Settings Sync enabled another device (or window) may have replaced the
+        // persisted blob since we last loaded it. Merge it in first so this save does
+        // not overwrite the newer remote data.
+        if (mergeWithPersisted && this._isSyncEnabled() && this._encryption.isUnlocked()) {
+            const persisted = await this._encryption.loadStore();
+            if (persisted && this._store) {
+                try {
+                    const merged = this._mergeStores(this._store, persisted);
+                    this._store.folders = merged.folders;
+                    this._store.connections = merged.connections;
+                    this._store.tombstones = merged.tombstones;
+                    this._store.secrets = merged.secrets;
+                } catch {
+                    // Merge failed — fall back to saving the in-memory store as before.
+                }
+            }
+            if (!this._store) {
+                return;
+            }
         }
 
         // Prune tombstones older than TOMBSTONE_TTL before persisting.
@@ -429,6 +517,27 @@ export class ConnectionManager implements vscode.Disposable {
     }
 
     /**
+     * True when the merged store differs from the remote blob in connections, folders
+     * or tombstones (compared by id, timestamp and placement).
+     */
+    private _differsFromRemote(merged: ConnectionStore, remote: ConnectionStore): boolean {
+        const sig = (s: ConnectionStore): string => JSON.stringify([
+            s.connections.map(c => [c.id, c.updatedAt ?? 0, c.folderId ?? '']).sort(),
+            s.folders.map(f => [f.id, f.updatedAt ?? 0, f.parentId ?? '']).sort(),
+            (s.tombstones ?? []).map(t => [t.id, t.deletedAt]).sort(),
+        ]);
+        return sig(merged) !== sig(remote);
+    }
+
+    private async _deleteSecrets(id: string): Promise<void> {
+        await this._secrets.delete(secretKeyForPassword(id));
+        await this._secrets.delete(secretKeyForPassphrase(id));
+        await this._secrets.delete(secretKeyForProxyPassword(id));
+        await this._secrets.delete(secretKeyForJumpPassword(id));
+        await this._secrets.delete(secretKeyForJumpPassphrase(id));
+    }
+
+    /**
      * Reads secrets from SecretStorage and writes them into the in-memory store
      * so that they are included when the encrypted store is persisted.
      * Called from save() whenever master password encryption is active.
@@ -438,6 +547,9 @@ export class ConnectionManager implements vscode.Disposable {
             return;
         }
         const secrets: Record<string, ConnectionSecrets> = {};
+        // Secrets bundled by a merge with the persisted blob that are not (yet) in
+        // local SecretStorage are kept rather than dropped.
+        const bundled = this._store.secrets;
         for (const conn of this._store.connections) {
             const entry: ConnectionSecrets = {};
             const pw = await this._secrets.get(secretKeyForPassword(conn.id));
@@ -445,11 +557,12 @@ export class ConnectionManager implements vscode.Disposable {
             const proxy = await this._secrets.get(secretKeyForProxyPassword(conn.id));
             const jumpPw = await this._secrets.get(secretKeyForJumpPassword(conn.id));
             const jumpPp = await this._secrets.get(secretKeyForJumpPassphrase(conn.id));
-            if (pw) { entry.password = pw; }
-            if (pp) { entry.passphrase = pp; }
-            if (proxy) { entry.proxyPassword = proxy; }
-            if (jumpPw) { entry.jumpPassword = jumpPw; }
-            if (jumpPp) { entry.jumpPassphrase = jumpPp; }
+            const fallback = bundled?.[conn.id];
+            if (pw) { entry.password = pw; } else if (fallback?.password) { entry.password = fallback.password; }
+            if (pp) { entry.passphrase = pp; } else if (fallback?.passphrase) { entry.passphrase = fallback.passphrase; }
+            if (proxy) { entry.proxyPassword = proxy; } else if (fallback?.proxyPassword) { entry.proxyPassword = fallback.proxyPassword; }
+            if (jumpPw) { entry.jumpPassword = jumpPw; } else if (fallback?.jumpPassword) { entry.jumpPassword = fallback.jumpPassword; }
+            if (jumpPp) { entry.jumpPassphrase = jumpPp; } else if (fallback?.jumpPassphrase) { entry.jumpPassphrase = fallback.jumpPassphrase; }
             if (Object.keys(entry).length > 0) {
                 secrets[conn.id] = entry;
             }
@@ -505,11 +618,11 @@ export class ConnectionManager implements vscode.Disposable {
     // ─── Connections ───────────────────────────────────────────
 
     getConnections(): ConnectionConfig[] {
-        return this._requireStore().connections;
+        return this._readStore().connections;
     }
 
     getConnection(id: string): ConnectionConfig | undefined {
-        return this._requireStore().connections.find((c) => c.id === id);
+        return this._readStore().connections.find((c) => c.id === id);
     }
 
     /**
@@ -517,7 +630,7 @@ export class ConnectionManager implements vscode.Disposable {
      */
     findConnectionByName(name: string): ConnectionConfig | undefined {
         const lower = name.toLowerCase();
-        return this._requireStore().connections.find(
+        return this._readStore().connections.find(
             (c) => c.name.toLowerCase() === lower
         );
     }
@@ -529,7 +642,7 @@ export class ConnectionManager implements vscode.Disposable {
      */
     findConnectionFuzzy(input: string): ConnectionConfig | undefined {
         const lower = input.toLowerCase();
-        const connections = this._requireStore().connections;
+        const connections = this._readStore().connections;
         // Host match: input contains the host or host contains input
         const byHost = connections.find(
             (c) => lower.includes(c.host.toLowerCase()) || c.host.toLowerCase().includes(lower)
@@ -551,6 +664,24 @@ export class ConnectionManager implements vscode.Disposable {
         jumpPassword?: string,
         jumpPassphrase?: string
     ): Promise<ConnectionConfig> {
+        const connection = await this._addConnectionNoSave(
+            config, password, passphrase, proxyPassword, jumpPassword, jumpPassphrase
+        );
+        await this._saveCore();
+        this._onDidChange.fire();
+        return connection;
+    }
+
+    /** Adds a connection and its secrets to the in-memory store without persisting. */
+    private async _addConnectionNoSave(
+        config: Omit<ConnectionConfig, 'id' | 'sortOrder'>,
+        password?: string,
+        passphrase?: string,
+        proxyPassword?: string,
+        jumpPassword?: string,
+        jumpPassphrase?: string
+    ): Promise<ConnectionConfig> {
+        this._assertWritable();
         const store = this._requireStore();
 
         // Ensure connection name is unique
@@ -591,8 +722,6 @@ export class ConnectionManager implements vscode.Disposable {
             await this._secrets.store(secretKeyForJumpPassphrase(id), jumpPassphrase);
         }
 
-        await this._saveCore();
-        this._onDidChange.fire();
         return connection;
     }
 
@@ -605,14 +734,27 @@ export class ConnectionManager implements vscode.Disposable {
         jumpPassword?: string,
         jumpPassphrase?: string
     ): Promise<void> {
+        this._assertWritable();
         const store = this._requireStore();
         const index = store.connections.findIndex((c) => c.id === id);
         if (index === -1) {
             throw new Error(vscode.l10n.t('Connection not found'));
         }
 
+        const previous = store.connections[index];
+        if (updates.name !== undefined) {
+            // Same uniqueness rule as addConnection, checked only when the name actually changes
+            // (so connections that already share a name stay editable).
+            const newLower = updates.name.trim().toLowerCase();
+            if (newLower !== previous.name.trim().toLowerCase() &&
+                store.connections.some(c => c.id !== id && c.name.toLowerCase() === newLower)) {
+                throw new Error(vscode.l10n.t('A connection named "{0}" already exists', updates.name));
+            }
+        }
+
         this._storeVersion++;
-        store.connections[index] = { ...store.connections[index], ...updates, updatedAt: Date.now() };
+        store.connections[index] = { ...previous, ...updates, updatedAt: Date.now() };
+        const current = store.connections[index];
 
         if (password !== undefined) {
             if (password) {
@@ -652,9 +794,11 @@ export class ConnectionManager implements vscode.Disposable {
 
         await this._saveCore();
         this._onDidChange.fire();
+        this._onDidUpdateConnection.fire({ previous, current });
     }
 
     async deleteConnection(id: string): Promise<void> {
+        this._assertWritable();
         const store = this._requireStore();
         this._storeVersion++;
         store.connections = store.connections.filter((c) => c.id !== id);
@@ -675,6 +819,7 @@ export class ConnectionManager implements vscode.Disposable {
         if (ids.length === 0) {
             return;
         }
+        this._assertWritable();
 
         const uniqueIds = [...new Set(ids)];
         const idsSet = new Set(uniqueIds);
@@ -713,8 +858,15 @@ export class ConnectionManager implements vscode.Disposable {
         const jumpPassword = await this._secrets.get(secretKeyForJumpPassword(id));
         const jumpPassphrase = await this._secrets.get(secretKeyForJumpPassphrase(id));
 
+        // Pick a free name: "X (copy)", then "X (copy 2)", "X (copy 3)", ...
+        const existingNames = new Set(this._readStore().connections.map(c => c.name.toLowerCase()));
+        let name = vscode.l10n.t('{0} (copy)', original.name);
+        for (let n = 2; existingNames.has(name.trim().toLowerCase()); n++) {
+            name = vscode.l10n.t('{0} (copy {1})', original.name, String(n));
+        }
+
         return this.addConnection(
-            { ...rest, name: vscode.l10n.t('{0} (copy)', original.name) },
+            { ...rest, name },
             password ?? undefined,
             passphrase ?? undefined,
             proxyPassword ?? undefined,
@@ -731,6 +883,7 @@ export class ConnectionManager implements vscode.Disposable {
         if (connectionIds.length === 0) {
             return;
         }
+        this._assertWritable();
 
         const uniqueIds = new Set(connectionIds);
         const store = this._requireStore();
@@ -749,14 +902,15 @@ export class ConnectionManager implements vscode.Disposable {
     // ─── Folders ───────────────────────────────────────────────
 
     getFolders(): ConnectionFolder[] {
-        return this._requireStore().folders;
+        return this._readStore().folders;
     }
 
     getFolder(id: string): ConnectionFolder | undefined {
-        return this._requireStore().folders.find((f) => f.id === id);
+        return this._readStore().folders.find((f) => f.id === id);
     }
 
     async addFolder(name: string, parentId?: string): Promise<ConnectionFolder> {
+        this._assertWritable();
         const store = this._requireStore();
         this._storeVersion++;
         const sortOrder = store.folders.filter(
@@ -778,6 +932,7 @@ export class ConnectionManager implements vscode.Disposable {
     }
 
     async renameFolder(id: string, newName: string): Promise<void> {
+        this._assertWritable();
         const store = this._requireStore();
         const folder = store.folders.find((f) => f.id === id);
         if (!folder) {
@@ -790,45 +945,76 @@ export class ConnectionManager implements vscode.Disposable {
         this._onDidChange.fire();
     }
 
-    async deleteFolder(id: string, moveConnectionsToParent = true): Promise<void> {
+    /**
+     * Delete a folder.
+     *
+     * With `moveConnectionsToParent` the folder's connections and subfolders are moved to
+     * its parent. Otherwise the whole subtree is deleted: all nested subfolders and every
+     * connection inside them, including their secrets.
+     *
+     * @returns ids of the connections that were deleted, so the caller can disconnect
+     *          live sessions and clean up caches / workspace files for them.
+     */
+    async deleteFolder(id: string, moveConnectionsToParent = true): Promise<string[]> {
+        this._assertWritable();
         const store = this._requireStore();
         const folder = store.folders.find((f) => f.id === id);
         if (!folder) {
-            return;
+            return [];
         }
 
         this._storeVersion++;
+        const now = Date.now();
+        const deletedConnectionIds: string[] = [];
+        const removedFolderIds = new Set<string>([id]);
         if (moveConnectionsToParent) {
             // Move connections to parent folder
             for (const conn of store.connections) {
                 if (conn.folderId === id) {
                     conn.folderId = folder.parentId;
+                    conn.updatedAt = now;
                 }
             }
             // Move subfolders to parent
             for (const sub of store.folders) {
                 if (sub.parentId === id) {
                     sub.parentId = folder.parentId;
+                    sub.updatedAt = now;
                 }
             }
         } else {
-            // Delete connections in this folder
-            const connectionsToDelete = store.connections
-                .filter((c) => c.folderId === id)
-                .map((c) => c.id);
-            for (const connId of connectionsToDelete) {
-                await this.deleteConnection(connId);
+            // Collect every descendant folder (iteratively; guards against parent cycles).
+            let grew = true;
+            while (grew) {
+                grew = false;
+                for (const f of store.folders) {
+                    if (f.parentId && removedFolderIds.has(f.parentId) && !removedFolderIds.has(f.id)) {
+                        removedFolderIds.add(f.id);
+                        grew = true;
+                    }
+                }
+            }
+            for (const c of store.connections) {
+                if (c.folderId && removedFolderIds.has(c.folderId)) {
+                    deletedConnectionIds.push(c.id);
+                }
+            }
+            const doomed = new Set(deletedConnectionIds);
+            store.connections = store.connections.filter((c) => !doomed.has(c.id));
+            for (const connId of deletedConnectionIds) {
+                await this._deleteSecrets(connId);
             }
         }
 
-        store.folders = store.folders.filter((f) => f.id !== id);
-        // Record the folder deletion so sync can propagate it to other devices.
+        store.folders = store.folders.filter((f) => !removedFolderIds.has(f.id));
+        // Record the deletions so sync can propagate them to other devices.
         store.tombstones = [
             ...(store.tombstones ?? []),
-            { id, deletedAt: Date.now() },
+            ...[...removedFolderIds, ...deletedConnectionIds].map((tid) => ({ id: tid, deletedAt: now })),
         ];
         await this._saveCore();
         this._onDidChange.fire();
+        return deletedConnectionIds;
     }
 
     // ─── Bulk Import ───────────────────────────────────────────
@@ -839,9 +1025,12 @@ export class ConnectionManager implements vscode.Disposable {
             passwords?: Map<string, string>;
             passphrases?: Map<string, string>;
             proxyPasswords?: Map<string, string>;
+            jumpPasswords?: Map<string, string>;
+            jumpPassphrases?: Map<string, string>;
         },
         targetFolderId?: string
     ): Promise<{ imported: number; errors: string[] }> {
+        this._assertWritable();
         let imported = 0;
         const errors: string[] = [];
         for (const config of connections) {
@@ -871,7 +1060,9 @@ export class ConnectionManager implements vscode.Disposable {
                 const password = credentials?.passwords?.get(importKey) ?? credentials?.passwords?.get(sanitizedConfig.name);
                 const passphrase = credentials?.passphrases?.get(importKey) ?? credentials?.passphrases?.get(sanitizedConfig.name);
                 const proxyPassword = credentials?.proxyPasswords?.get(importKey) ?? credentials?.proxyPasswords?.get(sanitizedConfig.name);
-                await this.addConnection(connConfig, password, passphrase, proxyPassword);
+                const jumpPassword = credentials?.jumpPasswords?.get(importKey) ?? credentials?.jumpPasswords?.get(sanitizedConfig.name);
+                const jumpPassphrase = credentials?.jumpPassphrases?.get(importKey) ?? credentials?.jumpPassphrases?.get(sanitizedConfig.name);
+                await this._addConnectionNoSave(connConfig, password, passphrase, proxyPassword, jumpPassword, jumpPassphrase);
                 imported++;
             } catch (err) {
                 errors.push(
@@ -879,19 +1070,50 @@ export class ConnectionManager implements vscode.Disposable {
                 );
             }
         }
+        if (imported > 0) {
+            // Persist once for the whole batch instead of once per connection.
+            await this._saveCore();
+            this._onDidChange.fire();
+        }
         return { imported, errors };
     }
 
     // ─── Private Helpers ───────────────────────────────────────
 
     async restoreFromBackup(store: ConnectionStore): Promise<void> {
+        this._assertWritable();
         return this._withLock(async () => {
             this._storeVersion++;
+            const previousStore = this._store;
             this._store = store;
+            this._droppedOnLock = false;
+
+            // The backup is authoritative, but sync merges by timestamp: restored items keep
+            // their old updatedAt and would lose against newer tombstones or remote copies.
+            // Refresh the timestamps, drop tombstones of restored ids and tombstone the
+            // items that exist now but are absent from the backup.
+            const now = Date.now();
+            for (const c of store.connections) { c.updatedAt = now; }
+            for (const f of store.folders) { f.updatedAt = now; }
+            const restoredIds = new Set<string>([
+                ...store.connections.map(c => c.id),
+                ...store.folders.map(f => f.id),
+            ]);
+            const tombstones = (store.tombstones ?? []).filter(t => !restoredIds.has(t.id));
+            for (const id of [
+                ...(previousStore?.connections.map(c => c.id) ?? []),
+                ...(previousStore?.folders.map(f => f.id) ?? []),
+            ]) {
+                if (!restoredIds.has(id) && !tombstones.some(t => t.id === id)) {
+                    tombstones.push({ id, deletedAt: now });
+                }
+            }
+            store.tombstones = tombstones.length > 0 ? tombstones : undefined;
+
             this._loaded = true;
             this._pendingLocalStore = null; // backup is now authoritative; discard any cached shadow
             await this._restoreSecretsFromStore(true); // force overwrite — backup is authoritative
-            await this._saveCore();
+            await this._saveCore(false); // do not merge the persisted store back in
             this._onDidChange.fire();
         });
     }
@@ -907,6 +1129,8 @@ export class ConnectionManager implements vscode.Disposable {
     }
 
     dispose(): void {
+        this._lockSubscription.dispose();
         this._onDidChange.dispose();
+        this._onDidUpdateConnection.dispose();
     }
 }

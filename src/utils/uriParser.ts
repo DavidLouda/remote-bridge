@@ -44,7 +44,8 @@ export function parseRemoteUri(uri: vscode.Uri): ParsedRemoteUri {
  */
 export function buildRemoteUri(connectionId: string, remotePath: string): vscode.Uri {
     const normalizedPath = normalizeRemotePath(remotePath);
-    return vscode.Uri.parse(`remote-bridge://${connectionId}${normalizedPath}`);
+    // Uri.from (not Uri.parse) so '#', '?' and '%' in the path are kept literally.
+    return vscode.Uri.from({ scheme: 'remote-bridge', authority: connectionId, path: normalizedPath });
 }
 
 /**

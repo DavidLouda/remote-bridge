@@ -50,13 +50,13 @@
   "command.filterConnections.title": "接続を検索",
   "command.changePermissions.title": "権限を変更",
 
-  "submenu.import.label": "インポート",
 
   "config.cache.ttl.description": "ディレクトリエントリとファイル属性のキャッシュ有効期間（秒）",
   "config.cache.maxSize.description": "ファイルコンテンツキャッシュの最大サイズ（MB）",
   "config.pool.idleTimeout.description": "アイドル接続が閉じられるまでの時間（分）",
   "config.pool.maxConnections.description": "同時接続の最大数",
   "config.security.syncConnections.description": "(Beta) シークレットを暗号化されたストアにバンドルして、VS Code の設定同期を通じてデバイス間で接続（パスワードを含む）を同期します。マスターパスワード暗号化が有効である必要があります。すべてのデバイスで同じマスターパスワードを設定する必要があります。注意：この機能はすべてのシナリオで信頼性高く動作するとは限らず、VS Code 設定同期が有効で正常に機能していることに依存します。",
+  "config.security.hostKeyVerification.description": "SSH 接続 (ジャンプホストを含む) の**ホストキー検証**。`tofu` (既定): 初回使用時に信頼します。サーバーのホストキーのフィンガープリントを初回接続時に通知なしで記憶します。既知のサーバーが後で別のキーを提示した場合、接続は拒否され、警告で **新しいキーを信頼する** を選択できます (サーバーの再インストール後であれば想定どおりですが、そうでなければ中間者攻撃の可能性があります)。フィンガープリントはこのコンピューターにのみ保存され、ループバック アドレス (`localhost`、`127.x.x.x`、`::1`) への接続は、プロキシ経由でない限り検証されません。`off`: ホストキーを検証しません (バージョン 3.7 より前の動作)。",
   "config.watch.pollInterval.description": "ファイルシステムウォッチャーのポーリング間隔（秒）",
   "config.watch.largeDirThreshold.description": "この数を超えるディレクトリエントリがある場合、ウォッチャーは大規模一覧での CPU と帯域幅の使用を減らすために 4× 低い頻度でポーリングします",
   "config.workspace.connectBehavior.description": "現在のウィンドウが Remote Bridge ワークスペースでない場合に、接続時にサーバーのフォルダーをどう扱うか。",
@@ -65,6 +65,7 @@
   "config.search.maxResults.description": "サーバー側検索 (リモート ファイルを検索) が停止するまでに表示する一致の最大数。",
   "config.files.temporaryWritePermission.description": "有効にすると、拡張機能は保存前に読み取り専用のリモートファイルに一時的に書き込み権限を追加し、保存後に元の権限を復元します。SSH/SFTP および FTP/FTPS でサポートされています。",
 
+  "chat.participant.description": "リモートサーバーで作業します — ファイルの読み取り、検索、コマンドの実行 (SSH/SFTP/FTP)",
   "chat.command.connect.description": "名前でリモートサーバーに接続",
   "chat.command.ls.description": "リモートサーバー上のファイルを一覧表示",
   "chat.command.status.description": "接続状態を表示",

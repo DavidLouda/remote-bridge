@@ -50,13 +50,13 @@
   "command.filterConnections.title": "搜索连接",
   "command.changePermissions.title": "更改权限",
 
-  "submenu.import.label": "导入",
 
   "config.cache.ttl.description": "目录条目和文件属性的缓存有效期（秒）",
   "config.cache.maxSize.description": "文件内容缓存的最大大小（MB）",
   "config.pool.idleTimeout.description": "空闲连接关闭前的等待时间（分钟）",
   "config.pool.maxConnections.description": "最大并发连接数",
   "config.security.syncConnections.description": "(Beta) 将密鑰捆绑到加密存储中，以便通过 VS Code 设置同步在设备间同步连接（包括密码）。需要启用主密码加密。所有设备必须设置相同的主密码。注意：此功能在所有场景下可能无法可靠地工作，并且取决于 VS Code 设置同步是否处于活动状态且正常运行。",
+  "config.security.hostKeyVerification.description": "SSH 连接（包括跳板机）的**主机密钥验证**。`tofu`（默认）：首次使用时信任——首次连接时会静默记住服务器主机密钥的指纹。如果已知服务器之后提供了不同的密钥，连接将被拒绝，并可在警告中选择**信任新密钥**（服务器重新安装后属于正常情况，否则可能意味着存在中间人攻击）。指纹仅保存在本机；不检查环回地址（`localhost`、`127.x.x.x`、`::1`）的连接，除非通过代理连接。`off`：不验证主机密钥（3.7 版本之前的行为）。",
   "config.watch.pollInterval.description": "文件系统监视器的轮询间隔（秒）",
   "config.watch.largeDirThreshold.description": "当目录条目数超过此值时，监视器会以低 4× 的频率轮询，以减少大型列表中的 CPU 和带宽使用",
   "config.workspace.connectBehavior.description": "当前窗口不是 Remote Bridge 工作区时，“连接”如何处理服务器文件夹。",
@@ -65,6 +65,7 @@
   "config.search.maxResults.description": "服务器端搜索（搜索远程文件）在停止前显示的最大匹配数。",
   "config.files.temporaryWritePermission.description": "启用后，扩展在保存前会临时为只读远程文件添加写权限，保存后恢复原始权限。支持 SSH/SFTP 和 FTP/FTPS。",
 
+  "chat.participant.description": "使用远程服务器 — 读取文件、搜索和运行命令 (SSH/SFTP/FTP)",
   "chat.command.connect.description": "按名称连接到远程服务器",
   "chat.command.ls.description": "列出远程服务器上的文件",
   "chat.command.status.description": "显示连接状态",

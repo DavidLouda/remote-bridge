@@ -37,19 +37,23 @@ export interface RemoteSearchOutcome {
     cancelled: boolean;
     /** Some files or folders could not be read (e.g. permission denied). */
     partial: boolean;
+    /** The search process ended abnormally (connection lost or killed); results are incomplete. */
+    interrupted?: boolean;
     /** Error reported by the search tool when it found nothing. */
     error?: string;
 }
 
 const TOOL_CACHE_TTL_MS = 10 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
+/** A probe that failed (timeout, channel refused) is retried soon. */
+const TOOL_FAILURE_TTL_MS = 30_000;
 
 /**
  * Runs text searches on the server (ripgrep, else grep) over SSH and
  * streams the matches, independent of the file system cache.
  */
 export class RemoteSearchService {
-    private readonly _tools = new Map<string, { tool: SearchTool | undefined; at: number }>();
+    private readonly _tools = new Map<string, { tool: SearchTool | undefined; until: number }>();
 
     constructor(private readonly _pool: ConnectionPool) {}
 
@@ -73,12 +77,17 @@ export class RemoteSearchService {
             throw new SearchUnavailableError('noShell');
         }
 
-        const limit = new vscode.CancellationTokenSource();
-        const forwardCancel = token.onCancellationRequested(() => limit.cancel());
+        if (token.isCancellationRequested) {
+            // Cancelled while connecting or probing.
+            return { tool, matchCount: 0, truncated: false, cancelled: true, partial: false };
+        }
+
         const highlight = tool === 'rg' ? undefined : buildHighlightRegExp(query);
         // grep cannot apply path globs (and BusyBox no globs at all), so all
         // grep results are filtered here as well.
         const pathFilter = tool === 'rg' ? undefined : createPathFilter(query.include, ['.git', ...query.exclude]);
+        const limit = new vscode.CancellationTokenSource();
+        const forwardCancel = token.onCancellationRequested(() => limit.cancel());
         const prefix = rootPath.endsWith('/') ? rootPath : `${rootPath}/`;
         const parse = (line: string): SearchMatch | undefined => {
             const match = tool === 'rg'
@@ -107,12 +116,14 @@ export class RemoteSearchService {
                 if (!match) {
                     continue;
                 }
-                batch.push(match);
-                if (++matchCount >= maxResults) {
+                if (matchCount >= maxResults) {
+                    // One more match than allowed: the results are cut off.
                     truncated = true;
                     limit.cancel();
                     break;
                 }
+                batch.push(match);
+                matchCount++;
             }
             if (batch.length > 0) {
                 onMatches(batch);
@@ -145,6 +156,11 @@ export class RemoteSearchService {
             if (result.exitCode === 0 || result.exitCode === 1) {
                 return outcome;
             }
+            if (result.exitCode === null || result.exitCode > 128) {
+                // Connection dropped or the remote shell was killed by a signal.
+                outcome.interrupted = true;
+                return outcome;
+            }
             if (result.exitCode === 127) {
                 // The tool disappeared since it was detected.
                 this._tools.delete(connection.id);
@@ -171,10 +187,11 @@ export class RemoteSearchService {
 
     private async _detectTool(connectionId: string, adapter: RemoteAdapter): Promise<SearchTool | undefined> {
         const cached = this._tools.get(connectionId);
-        if (cached && Date.now() - cached.at < TOOL_CACHE_TTL_MS) {
+        if (cached && Date.now() < cached.until) {
             return cached.tool;
         }
         let tool: SearchTool | undefined;
+        let ttl = TOOL_CACHE_TTL_MS;
         try {
             let timer: ReturnType<typeof setTimeout> | undefined;
             const timeout = new Promise<never>((_, reject) => {
@@ -190,10 +207,12 @@ export class RemoteSearchService {
             if (isConnectionLostError(err)) {
                 throw err;
             }
-            // Timed out or exec refused: no usable shell on this server.
+            // Timed out or exec refused: possibly transient (slow server,
+            // session limit), so retry soon instead of caching "no shell".
             tool = undefined;
+            ttl = TOOL_FAILURE_TTL_MS;
         }
-        this._tools.set(connectionId, { tool, at: Date.now() });
+        this._tools.set(connectionId, { tool, until: Date.now() + ttl });
         return tool;
     }
 }

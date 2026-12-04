@@ -362,3 +362,28 @@ button:disabled {
     margin-top: 5px;
     letter-spacing: 0.04em;
 }
+
+/* Layout helpers (inline style attributes are blocked by the CSP) */
+.key-grid {
+    gap: 12px 20px;
+}
+
+.hint.hint-span {
+    grid-column: 1 / -1;
+    margin-top: 2px;
+}
+
+.permissions-block {
+    margin-top: 4px;
+}
+
+.permissions-heading {
+    margin: 0 0 10px;
+    font-size: 0.95em;
+    font-weight: 600;
+    color: var(--vscode-foreground);
+}
+
+.perm-group-spaced {
+    margin-bottom: 14px;
+}

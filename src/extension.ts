@@ -1,9 +1,13 @@
 import * as vscode from 'vscode';
+import * as os from 'os';
+import * as path from 'path';
+import { initHostKeyStore, onDidTrustHostKey } from './services/hostKeyStore';
 import { EncryptionService } from './services/encryptionService';
 import { CacheService } from './services/cacheService';
 import { ConnectionManager } from './services/connectionManager';
 import { ConnectionPool } from './services/connectionPool';
 import { RemoteBridgeFileSystemProvider } from './providers/fileSystemProvider';
+import { RemoteBridgeFileDecorationProvider, modeToRwx } from './providers/fileDecorationProvider';
 import { ConnectionTreeProvider } from './providers/connectionTreeProvider';
 import { ActiveSessionsProvider } from './providers/activeSessionsProvider';
 import { SshConfigImporter } from './importers/sshConfigImporter';
@@ -190,6 +194,69 @@ async function removeRemoteWorkspaceFolder(connectionId: string): Promise<void> 
     }
 }
 
+/**
+ * Remove the workspace folders of several connections in one ordered pass
+ * (highest index first, so a removal of the first folder - which restarts the
+ * extension host - happens last). Returns a warning message per connection
+ * whose folder could not be removed.
+ */
+async function removeRemoteWorkspaceFoldersFor(connectionIds: readonly string[]): Promise<Map<string, string>> {
+    const ids = new Set(connectionIds);
+    const failures = new Map<string, string>();
+    const folders = (vscode.workspace.workspaceFolders ?? [])
+        .filter((workspaceFolder) => workspaceFolder.uri.scheme === 'remote-bridge' && ids.has(workspaceFolder.uri.authority))
+        .sort((a, b) => b.index - a.index);
+    for (const folder of folders) {
+        try {
+            await removeWorkspaceFolder(folder);
+        } catch (err) {
+            failures.set(folder.uri.authority, err instanceof Error ? err.message : String(err));
+        }
+    }
+    return failures;
+}
+
+/**
+ * Reconnect the connections whose remote-bridge:// folders are open in this
+ * window and warm up their root listing. Safe to call again later (e.g. after
+ * unlocking the encrypted store, when the connection list was still empty on
+ * startup).
+ */
+async function reconnectOpenRemoteFolders(
+    fsProvider: RemoteBridgeFileSystemProvider,
+    manualDisconnectIds: ReadonlySet<string>
+): Promise<void> {
+    const remoteFolders = (vscode.workspace.workspaceFolders ?? [])
+        .filter(wf => wf.uri.scheme === 'remote-bridge');
+    const pending: Promise<unknown>[] = [];
+    let connections: ReturnType<typeof connectionManager.getConnections>;
+    try {
+        connections = connectionManager.getConnections();
+    } catch {
+        return; // Connection store is locked - retried after unlock
+    }
+    for (const wf of remoteFolders) {
+        const connId = wf.uri.authority;
+        if (manualDisconnectIds.has(connId)) {
+            continue;
+        }
+        const conn = connections.find(c => c.id === connId);
+        if (!conn) { continue; }
+        pending.push(connectionPool.getAdapter(conn).then(
+            () => {
+                recentConnections?.touch(conn.id);
+                return fsProvider.readDirectory(wf.uri).catch(() => {
+                    // Cache warm-up failed silently - FileSystemProvider will surface errors on access
+                });
+            },
+            () => {
+                // Reconnect failed silently - FileSystemProvider will surface errors on access
+            }
+        ));
+    }
+    await Promise.all(pending);
+}
+
 async function removeWorkspaceFolder(folder: vscode.WorkspaceFolder): Promise<void> {
     const connectionId = folder.uri.authority;
     const isFolder = (workspaceFolder: vscode.WorkspaceFolder): boolean =>
@@ -261,6 +328,8 @@ async function removeWorkspaceFolder(folder: vscode.WorkspaceFolder): Promise<vo
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
     extensionUri = context.extensionUri;
+    // Must be ready before any connection can be made.
+    initHostKeyStore(context.globalState);
     // ─── Initialize Services ────────────────────────────────────
     encryptionService = new EncryptionService(context.globalState);
     context.subscriptions.push({ dispose: () => encryptionService.dispose() });
@@ -268,7 +337,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // Keep VS Code context keys in sync with encryption state
     await setEncryptionContextKeysAsync(encryptionService);
     context.subscriptions.push(
-        encryptionService.onDidLock(() => setEncryptionContextKeys(encryptionService)),
+        encryptionService.onDidLock(() => {
+            setEncryptionContextKeys(encryptionService);
+            // Locking must also cut off live sessions, otherwise they stay usable
+            // from the status bar, file system and tools without the password.
+            if (connectionPool) {
+                void connectionPool.disconnectAll().catch(() => { /* ignore */ });
+            }
+            cacheService?.clearAll();
+        }),
         encryptionService.onDidUnlock(() => setEncryptionContextKeys(encryptionService))
     );
 
@@ -290,14 +367,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         })
     );
 
-    // Handle master password unlock
-    if (encryptionService.isEnabled()) {
-        const unlocked = await promptMasterPassword(encryptionService);
-        if (!unlocked) {
-            // Don't show a warning — the locked welcome view already communicates this.
-        }
-        // If unlock succeeded, syncService.scheduleRetry() is called below after SyncService is created.
-    }
+    // The master password prompt is shown at the end of activate(), after the
+    // file system provider and commands are registered, so it cannot block them.
 
     // ─── Sync Registration ──────────────────────────────────────
     // Register encrypted store keys for VS Code Settings Sync when the user
@@ -345,6 +416,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         debugEnabled
     );
     context.subscriptions.push(connectionPool);
+    // A trusted host key must not be answered from the pool's failure cooldown.
+    context.subscriptions.push(onDidTrustHostKey(() => connectionPool.clearConnectFailures()));
 
     backupService = new BackupService(context.globalStorageUri);
     connectionManager = new ConnectionManager(encryptionService, context.secrets, backupService);
@@ -440,6 +513,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         fsProvider.suspendAutoConnect(connectionId);
     }
     context.subscriptions.push(
+        connectionManager.onDidUpdateConnection(({ previous, current }) => {
+            // A live session keeps the settings it was opened with: drop it when
+            // anything that affects the connection itself was edited.
+            const keys = [
+                'host', 'port', 'username', 'protocol', 'authMethod', 'privateKeyPath',
+                'agent', 'proxy', 'jumpHost', 'algorithms', 'secure', 'allowSelfSigned', 'os',
+            ] as const;
+            const changed = keys.some((key) => JSON.stringify(previous[key]) !== JSON.stringify(current[key]));
+            if (changed && connectionPool.isConnected(current.id)) {
+                void connectionPool.disconnect(current.id)
+                    .catch(() => { /* ignore */ })
+                    .then(() => cacheService.invalidateConnection(current.id));
+            } else if (!changed) {
+                // Only display fields (name, remote path, ...) changed: keep the
+                // live session but let it carry the edited config.
+                connectionPool.updateConfig(current);
+            }
+        }),
         connectionManager.onDidChange(() => {
             if (isConnectionStoreLocked()) {
                 return;
@@ -535,32 +626,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // ─── Auto-Reconnect ───────────────────────────────────────
     // When VS Code reopens a .code-workspace file containing remote-bridge:// folders,
     // proactively reconnect so the status bar and tree view reflect the live state.
-    (async () => {
-        const folders = vscode.workspace.workspaceFolders;
-        if (!folders) { return; }
-        const remoteFolders = folders.filter(wf => wf.uri.scheme === 'remote-bridge');
-        if (remoteFolders.length === 0) { return; }
-
-        for (const wf of remoteFolders) {
-            const connId = wf.uri.authority;
-            if (manualDisconnectIds.has(connId)) {
-                continue;
-            }
-            const conn = connectionManager.getConnections().find(c => c.id === connId);
-            if (!conn) { continue; }
-            connectionPool.getAdapter(conn).then(
-                () => {
-                    recentConnections?.touch(conn.id);
-                    return fsProvider.readDirectory(wf.uri).catch(() => {
-                        // Cache warm-up failed silently — FileSystemProvider will surface errors on access
-                    });
-                },
-                () => {
-                    // Reconnect failed silently — FileSystemProvider will surface errors on access
-                }
-            );
-        }
-    })();
+    void reconnectOpenRemoteFolders(fsProvider, manualDisconnectIds);
 
     // ─── Tree View ──────────────────────────────────────────────
     const treeProvider = new ConnectionTreeProvider(connectionManager, connectionPool, encryptionService);
@@ -626,6 +692,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // ─── Chat Participant (always registered) ──────────────────
     context.subscriptions.push(registerChatParticipant(context, connectionManager, connectionPool));
 
+    // ─── File Decoration Provider ───────────────────────────────
+    context.subscriptions.push(
+        vscode.window.registerFileDecorationProvider(
+            new RemoteBridgeFileDecorationProvider(connectionPool, cacheService)
+        )
+    );
+
     // ─── Configuration Change Listener ──────────────────────────
     context.subscriptions.push(
         vscode.workspace.onDidChangeConfiguration((e) => {
@@ -646,6 +719,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             }
         })
     );
+
+    // ─── Master Password Unlock (deferred) ──────────────────────
+    // Runs after everything is registered. The unlock command loads the store
+    // and reconnects open remote folders; if the prompt is dismissed the
+    // locked welcome view already communicates the state.
+    if (encryptionService.isEnabled() && !encryptionService.isUnlocked()) {
+        void vscode.commands.executeCommand('remoteBridge.unlockMasterPassword');
+    }
 }
 
 export async function deactivate(): Promise<void> {
@@ -736,6 +817,9 @@ function registerCommands(
                     recentConnections?.forget(id);
                 }
                 await connectionManager.deleteConnections(ids);
+                // Remove the now dangling folders last: removing the first
+                // workspace folder restarts the extension host.
+                await removeRemoteWorkspaceFoldersFor(ids);
             }
         })
     );
@@ -832,11 +916,9 @@ function registerCommands(
                 // This triggers a window reload — code after this call will not run.
                 const wsFileUri = await createWorkspaceFile(
                     context.globalStorageUri,
-                    connected
-                        .filter(item => !vscode.workspace.workspaceFolders?.some(
-                            wf => isRemoteBridgeWorkspaceFolder(wf, item.connection.id)
-                        ))
-                        .map(item => item.connection)
+                    // All connected servers: opening the file replaces the current
+                    // workspace, so folders already open must be kept.
+                    connected.map(item => item.connection)
                 );
                 await openWorkspaceFile(wsFileUri);
             }
@@ -867,10 +949,12 @@ function registerCommands(
                 return;
             }
 
+            // Phase 1: disconnect everything and persist the flags. Phase 2 removes
+            // the workspace folders; removing the first folder restarts the
+            // extension host, so nothing important may remain after it.
+            const disconnected: TreeConnectionNode[] = [];
             for (const item of connections) {
                 const connId = item.connection.id;
-                const connectionName = item.connection.name;
-
                 try {
                     if (!manualDisconnectIds.has(connId)) {
                         manualDisconnectIds.add(connId);
@@ -880,34 +964,31 @@ function registerCommands(
                     fsProvider.suspendAutoConnect(connId);
                     await connectionPool.disconnect(connId);
                     cacheService.invalidateConnection(connId);
-
-                    let workspaceRemovalWarning: string | undefined;
-                    try {
-                        await removeRemoteWorkspaceFolder(connId);
-                    } catch (err) {
-                        workspaceRemovalWarning = err instanceof Error ? err.message : String(err);
-                    }
-
-                    if (workspaceRemovalWarning) {
-                        vscode.window.showWarningMessage(
-                            vscode.l10n.t(
-                                'Disconnected from {0}, but the workspace folder could not be removed automatically: {1}',
-                                connectionName,
-                                workspaceRemovalWarning
-                            )
-                        );
-                        continue;
-                    }
-
-                    vscode.window.showInformationMessage(
-                        vscode.l10n.t('Disconnected from {0}', connectionName)
-                    );
+                    disconnected.push(item);
                 } catch (err) {
                     const message = err instanceof Error ? err.message : String(err);
                     vscode.window.showErrorMessage(
-                        vscode.l10n.t('Disconnect from {0} failed: {1}', connectionName, message)
+                        vscode.l10n.t('Disconnect from {0} failed: {1}', item.connection.name, message)
                     );
                 }
+            }
+
+            const failures = await removeRemoteWorkspaceFoldersFor(disconnected.map(item => item.connection.id));
+            for (const item of disconnected) {
+                const workspaceRemovalWarning = failures.get(item.connection.id);
+                if (workspaceRemovalWarning) {
+                    vscode.window.showWarningMessage(
+                        vscode.l10n.t(
+                            'Disconnected from {0}, but the workspace folder could not be removed automatically: {1}',
+                            item.connection.name,
+                            workspaceRemovalWarning
+                        )
+                    );
+                    continue;
+                }
+                vscode.window.showInformationMessage(
+                    vscode.l10n.t('Disconnected from {0}', item.connection.name)
+                );
             }
         })
     );
@@ -984,7 +1065,13 @@ function registerCommands(
             );
 
             if (confirm) {
-                await connectionManager.deleteFolder(node.folder.id, false);
+                const deletedIds = await connectionManager.deleteFolder(node.folder.id, false);
+                for (const id of deletedIds) {
+                    await connectionPool.disconnect(id);
+                    cacheService.invalidateConnection(id);
+                    await deleteWorkspaceFileForConnection(context.globalStorageUri, id);
+                    recentConnections?.forget(id);
+                }
             }
         })
     );
@@ -1182,7 +1269,7 @@ function registerCommands(
 
                 const saveUri = await vscode.window.showSaveDialog({
                     title: vscode.l10n.t('Export connections as JSON'),
-                    defaultUri: vscode.Uri.file('remote-bridge-connections.json'),
+                    defaultUri: vscode.Uri.file(path.join(os.homedir(), 'remote-bridge-connections.json')),
                     filters: { JSON: ['json'] },
                 });
                 if (!saveUri) {
@@ -1206,7 +1293,7 @@ function registerCommands(
             } else {
                 const saveUri = await vscode.window.showSaveDialog({
                     title: vscode.l10n.t('Export connections as SSH Config'),
-                    defaultUri: vscode.Uri.file('ssh_config'),
+                    defaultUri: vscode.Uri.file(path.join(os.homedir(), 'ssh_config')),
                     filters: { 'SSH Config': ['conf', 'config', ''], All: ['*'] },
                 });
                 if (!saveUri) {
@@ -1322,7 +1409,12 @@ function registerCommands(
             );
 
             if (confirm) {
-                await encryptionService.removeMasterPassword();
+                try {
+                    await encryptionService.removeMasterPassword();
+                } catch (err) {
+                    vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+                    return;
+                }
                 await connectionManager.load();
                 applySyncRegistration();
                 setEncryptionContextKeys(encryptionService);
@@ -1352,6 +1444,13 @@ function registerCommands(
                         syncService?.scheduleRetry();
                     }
                 }
+                // Remote folders opened while the store was locked failed to
+                // resolve their connection: reconnect them and refresh the Explorer.
+                void reconnectOpenRemoteFolders(fsProvider, manualDisconnectIds).then(async () => {
+                    if (vscode.workspace.workspaceFolders?.some(wf => wf.uri.scheme === 'remote-bridge')) {
+                        await vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
+                    }
+                });
             }
         })
     );
@@ -1375,6 +1474,16 @@ function registerCommands(
                     vscode.l10n.t('No master password is set.')
                 );
                 return;
+            }
+
+            // The store must be loaded before it is re-saved with the new key;
+            // otherwise the empty in-memory store of a locked session would be
+            // written over the real one.
+            if (!encryptionService.isUnlocked()) {
+                await vscode.commands.executeCommand('remoteBridge.unlockMasterPassword');
+                if (!encryptionService.isUnlocked()) {
+                    return;
+                }
             }
 
             // Ask for the current password first
@@ -1661,15 +1770,6 @@ function registerCommands(
 
 // ─── Helper Functions ───────────────────────────────────────────
 
-function modeToRwx(mode: number): string {
-    const bits = 'rwxrwxrwx';
-    let result = '';
-    for (let i = 8; i >= 0; i--) {
-        result += (mode & (1 << i)) ? bits[8 - i] : '-';
-    }
-    return result;
-}
-
 /** Fire-and-forget variant used in event handlers. */
 function setEncryptionContextKeys(encryption: EncryptionService): void {
     vscode.commands.executeCommand('setContext', 'remoteBridge.encryptionEnabled', encryption.isEnabled());
@@ -1842,13 +1942,20 @@ async function handleImportResult(resultPromise: Promise<ImportResult>): Promise
         const passwords = result.passwords;
         const passphrases = result.passphrases;
         const proxyPasswords = result.proxyPasswords;
+        const jumpResult = result as ImportResult & {
+            jumpPasswords?: Map<string, string>;
+            jumpPassphrases?: Map<string, string>;
+        };
+        const importCredentials = {
+            passwords,
+            passphrases,
+            proxyPasswords,
+            jumpPasswords: jumpResult.jumpPasswords,
+            jumpPassphrases: jumpResult.jumpPassphrases,
+        };
         const importResult = await connectionManager.importConnections(
             importedConnections,
-            {
-                passwords,
-                passphrases,
-                proxyPasswords,
-            }
+            importCredentials
         );
 
         if (importResult.errors.length > 0) {

@@ -67,8 +67,8 @@ export class StatusBarService implements vscode.Disposable {
 
         // Update lock item on encryption state changes
         this._disposables.push(
-            this._encryptionService.onDidLock(() => this._updateLockItem()),
-            this._encryptionService.onDidUnlock(() => this._updateLockItem())
+            this._encryptionService.onDidLock(() => { this._updateLockItem(); this._updateVisibility(); }),
+            this._encryptionService.onDidUnlock(() => { this._updateLockItem(); this._updateVisibility(); })
         );
 
         // Register the QuickPick command
@@ -84,7 +84,9 @@ export class StatusBarService implements vscode.Disposable {
 
     /** Show the status bar only when at least one connection is configured. */
     private _updateVisibility(): void {
-        if (this._connectionManager.getConnections().length > 0) {
+        // Hide while the encrypted store is locked: connection names are private.
+        const locked = this._encryptionService.isEnabled() && !this._encryptionService.isUnlocked();
+        if (!locked && this._connectionManager.getConnections().length > 0) {
             this._item.show();
         } else {
             this._item.hide();
@@ -119,12 +121,16 @@ export class StatusBarService implements vscode.Disposable {
             this._item.tooltip = vscode.l10n.t('Show remote connections');
         } else {
             const names = sessions.map(s => s.config.name).join(', ');
-            this._item.text = `$(plug) ${names}`;
+            this._item.text = `$(plug) ${names.replace(/\$\(/g, '$​(')}`;
             this._item.tooltip = vscode.l10n.t('Connected: {0}', names);
         }
     }
 
     private async _showConnectionQuickPick(): Promise<void> {
+        if (this._encryptionService.isEnabled() && !this._encryptionService.isUnlocked()) {
+            await vscode.commands.executeCommand('remoteBridge.unlockMasterPassword');
+            return;
+        }
         const connections = this._connectionManager.getConnections();
 
         if (connections.length === 0) {

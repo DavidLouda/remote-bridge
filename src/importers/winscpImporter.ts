@@ -16,6 +16,7 @@ import {
 } from '../utils/winscpCrypto';
 import { parseIni } from '../utils/iniParser';
 import { readImportFileSync } from '../utils/importerFile';
+import { normalizePrivateKeyPath } from '../utils/keyPath';
 
 /**
  * Imports connections from WinSCP configuration (INI file or registry).
@@ -125,9 +126,11 @@ export class WinSCPImporter {
             }
 
             const rawSessionPath = sectionName.replace(/^Sessions[\\/]/, '');
-            const decodedPath = rawSessionPath
+            // WinSCP stores folder sessions as one key with the separator
+            // percent-encoded (Folder%2FSite): decode first, then split.
+            const decodedPath = this._decodeSessionName(rawSessionPath)
                 .split(/[\\/]/)
-                .map((segment) => this._decodeSessionName(segment).trim())
+                .map((segment) => segment.trim())
                 .filter((segment) => segment.length > 0);
 
             if (decodedPath.length === 0) {
@@ -180,13 +183,15 @@ export class WinSCPImporter {
                     continue;
                 }
 
-                const username = values['UserName'] || '';
+                const username = this._decodeSessionName(values['UserName'] || '');
+                const remoteDirectory = this._decodeSessionName(values['RemoteDirectory'] || '');
+                const publicKeyFile = this._decodeSessionName(values['PublicKeyFile'] || '').trim();
                 const parsedPort = parseInt(values['PortNumber'] || '', 10);
                 const defaultPort = this._getDefaultPort(protocol, ftps);
                 const port = Number.isNaN(parsedPort) ? defaultPort : parsedPort;
                 const pingInterval = parseInt(values['PingIntervalSecs'] || '10', 10);
                 const useAgent = this._truthy(values['TryAgent']);
-                const hasPublicKey = Boolean(values['PublicKeyFile']);
+                const hasPublicKey = Boolean(publicKeyFile);
                 const authMethod = protocol === 'ssh' || protocol === 'sftp'
                     ? hasPublicKey
                         ? 'key'
@@ -202,7 +207,7 @@ export class WinSCPImporter {
                     port,
                     username,
                     authMethod,
-                    remotePath: values['RemoteDirectory'] || '/',
+                    remotePath: remoteDirectory || '/',
                     keepaliveInterval: Number.isNaN(pingInterval) ? 10 : Math.max(0, pingInterval),
                     os: 'linux',
                 };
@@ -213,10 +218,18 @@ export class WinSCPImporter {
 
                 if (protocol === 'ftps') {
                     connection.secure = true;
+                    if (ftps === 1) {
+                        result.warnings?.push(
+                            vscode.l10n.t(
+                                'Session "{0}" uses implicit FTPS, which is not supported; it will connect using explicit TLS.',
+                                sessionName
+                            )
+                        );
+                    }
                 }
 
                 if ((protocol === 'ssh' || protocol === 'sftp') && hasPublicKey) {
-                    connection.privateKeyPath = values['PublicKeyFile'];
+                    connection.privateKeyPath = normalizePrivateKeyPath(publicKeyFile);
                 }
 
                 const proxyMethod = parseInt(values['ProxyMethod'] || '0', 10);
@@ -230,19 +243,20 @@ export class WinSCPImporter {
                                 : undefined;
 
                     if (proxyType && values['ProxyHost']) {
+                        const proxyUsername = this._decodeSessionName(values['ProxyUsername'] || '');
                         const parsedProxyPort = parseInt(values['ProxyPort'] || '', 10);
                         const defaultProxyPort = proxyType === 'http' ? 8080 : 1080;
                         connection.proxy = {
                             type: proxyType,
                             host: values['ProxyHost'],
                             port: Number.isNaN(parsedProxyPort) ? defaultProxyPort : parsedProxyPort,
-                            username: values['ProxyUsername'] || undefined,
+                            username: proxyUsername || undefined,
                         };
 
                         const proxyEncrypted = values['ProxyPassword'];
                         if (proxyEncrypted) {
                             let decryptedProxyPassword: string | null = null;
-                            const proxyUser = values['ProxyUsername'] || username;
+                            const proxyUser = proxyUsername || username;
                             const proxyHost = values['ProxyHost'] || hostname;
 
                             if (usesMasterPassword && winscpMasterPassword) {
@@ -275,8 +289,12 @@ export class WinSCPImporter {
                 }
 
                 // Decrypt password
-                const encryptedPassword = values['Password'] || values['PasswordPlain'];
-                if (encryptedPassword) {
+                const encryptedPassword = values['Password'];
+                const plainPassword = values['PasswordPlain'];
+                if (!encryptedPassword && plainPassword) {
+                    // PasswordPlain is stored as-is, not obfuscated
+                    passwords.set(this._buildImportKey(connection.folderId, sessionName), plainPassword);
+                } else if (encryptedPassword) {
                     let decryptedPassword: string | null = null;
 
                     if (usesMasterPassword && winscpMasterPassword) {
@@ -295,6 +313,13 @@ export class WinSCPImporter {
                     if (decryptedPassword) {
                         const importKey = this._buildImportKey(connection.folderId, sessionName);
                         passwords.set(importKey, decryptedPassword);
+                    } else if (usesMasterPassword && winscpMasterPassword) {
+                        result.warnings?.push(
+                            vscode.l10n.t(
+                                'Session "{0}": could not decrypt the saved password (wrong master password or unsupported format); imported without a password.',
+                                sessionName
+                            )
+                        );
                     }
                 }
 
@@ -334,7 +359,8 @@ export class WinSCPImporter {
             return DEFAULT_PORTS[protocol];
         }
 
-        return ftps === 1 ? DEFAULT_PORTS.ftps : DEFAULT_PORTS.ftp;
+        // The FTP adapter only speaks explicit TLS (AUTH TLS), which uses the plain FTP port.
+        return DEFAULT_PORTS.ftp;
     }
 
     private _truthy(value: string | undefined): boolean {

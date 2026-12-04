@@ -152,8 +152,11 @@ export class EncryptionService {
 
         // Silent migration: if the store was derived with fewer iterations than
         // the current default, re-derive with the modern count and re-encrypt.
+        // Skipped while Settings Sync of the connection store is enabled: the
+        // migration rotates the salt and verification hash, which other synced
+        // devices would misread as a master password change and lock themselves.
         // Best-effort — failures must never block the unlock.
-        if (storedIterations < CURRENT_PBKDF2_ITERATIONS) {
+        if (storedIterations < CURRENT_PBKDF2_ITERATIONS && !this._isSyncConfigured()) {
             try {
                 await this._migrateIterations(masterPassword);
             } catch {
@@ -176,19 +179,7 @@ export class EncryptionService {
             return;
         }
 
-        // Decrypt the current store with the existing (legacy) key first so
-        // we have plaintext to re-encrypt under the new key.
-        const encrypted = this._globalState.get<string>(ENCRYPTED_STORE_KEY);
-        let storeJson: string | null = null;
-        if (encrypted) {
-            try {
-                storeJson = this._decrypt(encrypted, this._derivedKey);
-            } catch {
-                // Encrypted blob is unreadable — abort migration silently.
-                return;
-            }
-        }
-
+        const oldKey = this._derivedKey;
         const newSalt = crypto.randomBytes(SALT_LENGTH).toString('hex');
         const newKey = await this._deriveKey(masterPassword, newSalt, CURRENT_PBKDF2_ITERATIONS);
         const newVerificationHash = crypto.createHash('sha256').update(newKey).digest('hex');
@@ -200,20 +191,45 @@ export class EncryptionService {
             iterations: CURRENT_PBKDF2_ITERATIONS,
         };
 
-        try {
-            if (storeJson !== null) {
-                const reEncrypted = this._encrypt(storeJson, newKey);
-                await this._globalState.update(ENCRYPTED_STORE_KEY, reEncrypted);
-                await this._globalState.update(LOCAL_ENCRYPTED_STORE_KEY, reEncrypted);
+        // The key derivation above is slow and asynchronous. Read and decrypt the
+        // store only now, synchronously with the re-encryption and the writes, so
+        // a save that completed during the derivation is not overwritten by a
+        // stale snapshot. If the key changed meanwhile (lock, password change)
+        // abort without touching anything.
+        if (this._derivedKey !== oldKey) {
+            newKey.fill(0);
+            return;
+        }
+        const encrypted = this._globalState.get<string>(ENCRYPTED_STORE_KEY);
+        let reEncrypted: string | null = null;
+        if (encrypted) {
+            try {
+                reEncrypted = this._encrypt(this._decrypt(encrypted, oldKey), newKey);
+            } catch {
+                // Encrypted blob is unreadable — abort migration silently.
+                newKey.fill(0);
+                return;
             }
-            await this._globalState.update(ENCRYPTION_META_KEY, newMeta);
+        }
 
-            // Atomically swap to the new key.
-            this._derivedKey.fill(0);
+        try {
+            // Apply every write in the same turn (Memento.update takes effect
+            // synchronously) and swap the key before awaiting persistence.
+            const writes: Thenable<void>[] = [];
+            if (reEncrypted !== null) {
+                writes.push(this._globalState.update(ENCRYPTED_STORE_KEY, reEncrypted));
+                writes.push(this._globalState.update(LOCAL_ENCRYPTED_STORE_KEY, reEncrypted));
+            }
+            writes.push(this._globalState.update(ENCRYPTION_META_KEY, newMeta));
+
+            oldKey.fill(0);
             this._derivedKey = newKey;
             this._lastVerificationHash = newVerificationHash;
+            await Promise.all(writes);
         } catch (err) {
-            newKey.fill(0);
+            if (this._derivedKey !== newKey) {
+                newKey.fill(0);
+            }
             throw err;
         }
     }
@@ -267,19 +283,6 @@ export class EncryptionService {
             return false;
         }
 
-        // Decrypt current store with old key
-        const encrypted = this._globalState.get<string>(ENCRYPTED_STORE_KEY);
-        let storeJson: string | null = null;
-        if (encrypted) {
-            try {
-                storeJson = this._decrypt(encrypted, oldKey);
-            } catch {
-                oldKey.fill(0);
-                return false;
-            }
-        }
-        oldKey.fill(0);
-
         // Derive new key with a fresh salt
         const newSalt = crypto.randomBytes(SALT_LENGTH).toString('hex');
         const newKey = await this._deriveKey(newPassword, newSalt, CURRENT_PBKDF2_ITERATIONS);
@@ -292,15 +295,31 @@ export class EncryptionService {
             iterations: CURRENT_PBKDF2_ITERATIONS,
         };
 
-        try {
-            // Re-encrypt store with new key
-            if (storeJson !== null) {
-                const reEncrypted = this._encrypt(storeJson, newKey);
-                await this._globalState.update(ENCRYPTED_STORE_KEY, reEncrypted);
-                await this._globalState.update(LOCAL_ENCRYPTED_STORE_KEY, reEncrypted);
+        // Read and decrypt the current store only now, synchronously with the
+        // re-encryption and the writes: the key derivations above are slow, and a
+        // save that completed meanwhile must not be overwritten by a stale snapshot.
+        const encrypted = this._globalState.get<string>(ENCRYPTED_STORE_KEY);
+        let reEncrypted: string | null = null;
+        if (encrypted) {
+            try {
+                reEncrypted = this._encrypt(this._decrypt(encrypted, oldKey), newKey);
+            } catch {
+                oldKey.fill(0);
+                newKey.fill(0);
+                return false;
             }
+        }
+        oldKey.fill(0);
 
-            await this._globalState.update(ENCRYPTION_META_KEY, newMeta);
+        try {
+            // Apply every write in the same turn (Memento.update takes effect
+            // synchronously) and swap the key before awaiting persistence.
+            const writes: Thenable<void>[] = [];
+            if (reEncrypted !== null) {
+                writes.push(this._globalState.update(ENCRYPTED_STORE_KEY, reEncrypted));
+                writes.push(this._globalState.update(LOCAL_ENCRYPTED_STORE_KEY, reEncrypted));
+            }
+            writes.push(this._globalState.update(ENCRYPTION_META_KEY, newMeta));
 
             // Swap in new derived key
             if (this._derivedKey) {
@@ -308,9 +327,12 @@ export class EncryptionService {
             }
             this._derivedKey = newKey;
             this._lastVerificationHash = newVerificationHash;
+            await Promise.all(writes);
         } catch (err) {
             // Ensure the new key is wiped from memory if any operation fails
-            newKey.fill(0);
+            if (this._derivedKey !== newKey) {
+                newKey.fill(0);
+            }
             throw err;
         }
 
@@ -326,15 +348,25 @@ export class EncryptionService {
         }
 
         const store = await this.loadStore();
+        if (!store) {
+            // Decryption failed (e.g. the password was changed on another device).
+            // Keep the encrypted data and the metadata so nothing is lost.
+            throw new Error(vscode.l10n.t('Cannot remove the master password because the connection store could not be decrypted. Nothing was changed.'));
+        }
+
+        // The bundled secrets live in SecretStorage; never write them to the
+        // unencrypted store.
+        const { secrets: _secrets, ...plainStore } = store;
+
+        // Write the plain store first and delete the encrypted data only afterwards.
+        await this._globalState.update(STORE_KEY, plainStore);
+        // Disable first so the lock event below is not mistaken for a user lock
+        // (listeners ignore it when encryption is off and keep sessions alive).
+        await this._globalState.update(ENCRYPTION_META_KEY, undefined);
         this.lock();
 
-        await this._globalState.update(ENCRYPTION_META_KEY, undefined);
         await this._globalState.update(ENCRYPTED_STORE_KEY, undefined);
         await this._globalState.update(LOCAL_ENCRYPTED_STORE_KEY, undefined);
-
-        if (store) {
-            await this._globalState.update(STORE_KEY, store);
-        }
     }
 
     /**
@@ -378,6 +410,15 @@ export class EncryptionService {
     async saveStore(store: ConnectionStore): Promise<void> {
         if (this.isEnabled()) {
             if (!this._derivedKey) {
+                throw new Error('Store is locked');
+            }
+            // Another window or device changed the master password while this
+            // window still holds the old key: writing would encrypt the store
+            // with a key that no longer matches the metadata.
+            if (this.hasPasswordChangedRemotely()) {
+                this._lastVerificationHash = null; // prevent repeated fires
+                this.lock();
+                this._onDidDetectRemotePasswordChange.fire();
                 throw new Error('Store is locked');
             }
             const encrypted = this._encrypt(JSON.stringify(store), this._derivedKey);
@@ -480,6 +521,10 @@ export class EncryptionService {
     }
 
     // ─── Private Helpers ────────────────────────────────────────────
+
+    private _isSyncConfigured(): boolean {
+        return !!vscode.workspace.getConfiguration('remoteBridge.security').get<boolean>('syncConnections');
+    }
 
     private _deriveKey(password: string, salt: string, iterations: number = CURRENT_PBKDF2_ITERATIONS): Promise<Buffer> {
         return new Promise((resolve, reject) => {

@@ -31,7 +31,10 @@ export function deobfuscateTotalCmdPassword(
             result[i] = data[i] ^ key.charCodeAt(i % key.length);
         }
 
-        return result.toString('utf8');
+        // Validate: a wrongly decoded value is not valid UTF-8 / contains control characters
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(result);
+        // eslint-disable-next-line no-control-regex
+        return /[\u0000-\u001F\u007F]/.test(text) ? '' : text;
     } catch {
         return '';
     }

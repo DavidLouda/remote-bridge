@@ -89,7 +89,13 @@ export class TotalCmdImporter {
 
         // The [connections] section lists connection names by index: 1=Name, 2=Name ...
         const connectionsList = sections['connections'] ?? {};
-        const siteNames = Object.values(connectionsList).filter(Boolean);
+        // Skip the "default=<SiteName>" pointer and de-duplicate repeated names.
+        const siteNames = Array.from(new Set(
+            Object.entries(connectionsList)
+                .filter(([key]) => key.toLowerCase() !== 'default')
+                .map(([, value]) => value)
+                .filter(Boolean)
+        ));
 
         if (siteNames.length === 0) {
             result.warnings!.push(
@@ -153,9 +159,6 @@ export class TotalCmdImporter {
         const anonymous = this._truthy(section.anonymous);
         const usessl = this._truthy(section.usessl);
         const protocol: ConnectionProtocol = usessl ? 'ftps' : 'ftp';
-        if (usessl) {
-            port = port === DEFAULT_PORTS.ftp ? DEFAULT_PORTS.ftps : port;
-        }
 
         const username = anonymous ? 'anonymous' : (section.username ?? '').trim();
         const remotePath = (section.directory ?? '/').trim() || '/';
@@ -165,6 +168,14 @@ export class TotalCmdImporter {
         const rawPass = (section.password ?? '').trim();
         if (rawPass && !anonymous) {
             password = deobfuscateTotalCmdPassword(rawPass, username, host);
+            if (!password) {
+                result.warnings!.push(
+                    vscode.l10n.t(
+                        'Connection "{0}": could not decode the saved password; imported without a password.',
+                        siteName
+                    )
+                );
+            }
         }
 
         const connectionKey = `::${siteName}`;

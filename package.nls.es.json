@@ -50,13 +50,13 @@
   "command.filterConnections.title": "Buscar conexiones",
   "command.changePermissions.title": "Cambiar permisos",
 
-  "submenu.import.label": "Importar",
 
   "config.cache.ttl.description": "Tiempo de validez de las entradas de directorio y atributos de archivos en caché (en segundos)",
   "config.cache.maxSize.description": "Tamaño máximo de la caché de contenido de archivos (en MB)",
   "config.pool.idleTimeout.description": "Tiempo en minutos antes de cerrar conexiones inactivas",
   "config.pool.maxConnections.description": "Número máximo de conexiones simultáneas",
   "config.security.syncConnections.description": "(Beta) Incluye las credenciales en el almacén cifrado para que las conexiones (incluidas las contraseñas) se sincronicen entre dispositivos mediante la sincronización de configuración de VS Code. Requiere que el cifrado con contraseña maestra esté habilitado. La misma contraseña maestra debe configurarse en todos los dispositivos. Nota: Esta función puede no funcionar de manera confiable en todos los escenarios y depende de que la sincronización de VS Code esté activa y funcionando correctamente.",
+  "config.security.hostKeyVerification.description": "**Verificación de la clave de host** para conexiones SSH, incluidos los hosts de salto. `tofu` (predeterminado): confianza en el primer uso — la huella de la clave de host del servidor se guarda de forma silenciosa en la primera conexión. Si un servidor conocido presenta después una clave distinta, se rechaza la conexión y un aviso le permite elegir **Confiar en la nueva clave** (es lo esperado tras reinstalar el servidor; de lo contrario, puede indicar un ataque man-in-the-middle). Las huellas solo se guardan en este equipo; las direcciones de bucle invertido (`localhost`, `127.x.x.x`, `::1`) no se comprueban, salvo si se accede a ellas a través de un proxy. `off`: no se verifican las claves de host (el comportamiento anterior a la versión 3.7).",
   "config.watch.pollInterval.description": "Intervalo de sondeo para los observadores del sistema de archivos (en segundos)",
   "config.watch.largeDirThreshold.description": "Número de entradas de directorio por encima del cual el observador consulta 4× menos a menudo para reducir el uso de CPU y ancho de banda en listados grandes",
   "config.workspace.connectBehavior.description": "Qué hace Conectar con la carpeta del servidor cuando la ventana actual no es un área de trabajo de Remote Bridge.",
@@ -65,6 +65,7 @@
   "config.search.maxResults.description": "Número máximo de coincidencias que muestra una búsqueda en el servidor (Buscar en archivos remotos) antes de detenerse.",
   "config.files.temporaryWritePermission.description": "Cuando está habilitado, la extensión agrega temporalmente permisos de escritura a los archivos remotos de solo lectura antes de guardarlos y luego restaura los permisos originales. Compatible con SSH/SFTP y FTP/FTPS.",
 
+  "chat.participant.description": "Trabaja con servidores remotos: lee archivos, busca y ejecuta comandos (SSH/SFTP/FTP)",
   "chat.command.connect.description": "Conectarse a un servidor remoto por nombre",
   "chat.command.ls.description": "Listar archivos en un servidor remoto",
   "chat.command.status.description": "Mostrar el estado de la conexión",
