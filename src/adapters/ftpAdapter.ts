@@ -2,7 +2,6 @@ import * as vscode from 'vscode';
 import { Client as FTPClient, FileInfo, FileType as FTPFileType } from 'basic-ftp';
 import {
     connectForPassiveTransfer,
-    enterPassiveModeIPv4_forceControlHostIP,
     enterPassiveModeIPv6,
     parseEpsvResponse,
     parsePasvResponse,
@@ -970,18 +969,17 @@ export class FtpAdapter implements RemoteAdapter {
     /**
      * PASV: only the port of the reply is used; the data connection always goes to
      * the control host. Trusting the server-supplied address would allow FTP bounce
-     * (data redirection to arbitrary hosts) and also covers NAT-rewritten replies.
+     * (data redirection to arbitrary hosts), and ignoring it keeps servers behind NAT
+     * working when they report their private address. (basic-ftp 6's
+     * enterPassiveModeIPv4_forceControlHostIP rejects such replies instead.)
      */
     private async _enterPassiveMode(ftp: FTPContext): Promise<FTPResponse> {
-        if (!this._config.proxy) {
-            return enterPassiveModeIPv4_forceControlHostIP(ftp);
-        }
         const response = await ftp.request('PASV');
         await this._openPassiveDataSocket(ftp, parsePasvResponse(response.message).port);
         return response;
     }
 
-    /** Open a passive data connection through the configured proxy to the control host. */
+    /** Open a passive data connection to the control host (through the configured proxy, if any). */
     private async _openPassiveDataSocket(ftp: FTPContext, port: number): Promise<void> {
         const proxy = this._config.proxy;
         if (!proxy) {
@@ -994,8 +992,12 @@ export class FtpAdapter implements RemoteAdapter {
         }
         let socket: Socket = await createProxySocket(proxy, this._proxyPassword, this._config.host, port);
         if (ftp.socket instanceof TLSSocket) {
-            // Reuse the control connection's TLS session, as basic-ftp does for direct data connections.
-            socket = tlsConnect({ ...ftp.tlsOptions, socket, session: ftp.socket.getSession() });
+            // Resume the most recent TLS session, as basic-ftp does for direct data
+            // connections, and keep the ticket the server issues for this connection:
+            // TLS 1.3 session tickets are single-use on some servers.
+            const tlsSocket = tlsConnect({ ...ftp.tlsOptions, socket, session: ftp.tlsSessionStore ?? ftp.socket.getSession() });
+            tlsSocket.on('session', (session: Buffer) => { ftp.tlsSessionStore = session; });
+            socket = tlsSocket;
         }
         ftp.dataSocket = socket;
     }

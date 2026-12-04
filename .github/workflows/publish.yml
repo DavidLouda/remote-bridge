@@ -7,14 +7,20 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # id-token: write lets the Marketplace step sign in with GitHub's OIDC
+    # token (Trusted Publishing) instead of a stored personal access token.
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Use Node.js 20
+      # @vscode/vsce 4 requires Node.js 22 or newer.
+      - name: Use Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -27,20 +33,15 @@ jobs:
         id: build
         run: node esbuild.mjs --production
 
+      # Trusted Publishing: the publisher's policy on the Marketplace allows
+      # this repository's publish.yml, so no secret is needed.
       - name: Publish to VS Code Marketplace
-        run: |
-          if [ -z "$VSCE_PAT" ]; then
-            echo "::error title=Marketplace not published::The VSCE_PAT secret is not set."
-            exit 1
-          fi
-          npx @vscode/vsce publish --no-dependencies
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx @vscode/vsce publish --no-dependencies --oidc
 
-      # Runs even when the Marketplace step failed (e.g. an expired token),
-      # so one registry's credentials do not block the other. A missing
-      # OVSX_PAT is reported as a warning instead of a silent success; a
-      # failed publish with a token set fails the run.
+      # Runs even when the Marketplace step failed (e.g. a missing or changed
+      # Trusted Publishing policy), so one registry does not block the other.
+      # A missing OVSX_PAT is reported as a warning instead of a silent
+      # success; a failed publish with a token set fails the run.
       - name: Publish to Open VSX Registry
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |

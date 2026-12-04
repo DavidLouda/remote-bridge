@@ -5,6 +5,16 @@ All notable changes to the **Remote Bridge** extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.7.1] - 2026-12-04
+
+### Security
+- **Updated FTP library** — `basic-ftp` 6.2.6 fixes CR/LF command injection through credentials and directory names, a crash when a password contains control characters, and several ways a malicious FTP server could exhaust memory or CPU (unbounded control responses and directory listings, slow listing and PASV parsers). Directory listings larger than 40 MB are now refused. Passive mode works as before: the PASV fallback uses only the port from the reply and connects to the control host, so servers behind NAT that report a private address keep working.
+- **Updated proxy library** — `socks` 2.8.11 with `ip-address` 10.7.7.
+- **Updated XML parser for the FileZilla importer** — `fast-xml-parser` 5.12.1 (entity expansion limits and parser hardening; entity processing stays disabled for imports).
+
+### Fixed
+- **FTPS through a proxy** — data connections resume the most recent TLS session, so servers that issue single-use TLS 1.3 session tickets and require session reuse accept them.
+
 ## [3.7.0] - 2026-12-04
 
 ### Added
