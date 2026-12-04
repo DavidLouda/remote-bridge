@@ -28,15 +28,27 @@ jobs:
         run: node esbuild.mjs --production
 
       - name: Publish to VS Code Marketplace
-        run: npx @vscode/vsce publish --no-dependencies
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "::error title=Marketplace not published::The VSCE_PAT secret is not set."
+            exit 1
+          fi
+          npx @vscode/vsce publish --no-dependencies
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       # Runs even when the Marketplace step failed (e.g. an expired token),
-      # so one registry's credentials do not block the other.
+      # so one registry's credentials do not block the other. A missing
+      # OVSX_PAT is reported as a warning instead of a silent success; a
+      # failed publish with a token set fails the run.
       - name: Publish to Open VSX Registry
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: npx ovsx publish --no-dependencies
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::warning title=Open VSX skipped::The OVSX_PAT secret is not set, so this release was NOT published to Open VSX (used by Cursor and VSCodium)."
+            echo "### Open VSX skipped: the \`OVSX_PAT\` secret is not set, so this release was not published to Open VSX." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          npx ovsx publish --no-dependencies
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        continue-on-error: true
