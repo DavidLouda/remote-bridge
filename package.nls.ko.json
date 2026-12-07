@@ -8,7 +8,7 @@
   "view.searchResults.name": "원격 검색",
 
   "welcome.noConnections": "구성된 연결이 없습니다.\n[연결 추가](command:remoteBridge.addConnection)\n[연결 가져오기](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "연결이 잠겨 있습니다.\n[잠금 해제](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "연결이 잠겨 있습니다.\n[잠금 해제](command:remoteBridge.unlockMasterPassword)\n마스터 비밀번호를 잊으셨나요? [재설정](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "서버에서 직접 파일 내용을 검색합니다(SSH를 통한 ripgrep 또는 grep). 한 번도 열지 않은 폴더도 빠르게 검색합니다.\n[원격 파일 검색](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "연결 추가",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "연결 잠금 해제",
   "command.lockMasterPassword.title": "연결 잠금",
   "command.removeMasterPassword.title": "마스터 비밀번호 제거",
+  "command.resetMasterPassword.title": "잊어버린 마스터 비밀번호 재설정",
   "command.restoreBackup.title": "백업에서 복원",
   "command.createBackup.title": "백업 만들기",
   "command.refresh.title": "새로 고침",

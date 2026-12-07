@@ -1425,6 +1425,57 @@ function registerCommands(
         })
     );
 
+    // Reset Forgotten Master Password: start over without the encrypted connections.
+    context.subscriptions.push(
+        vscode.commands.registerCommand('remoteBridge.resetMasterPassword', async () => {
+            if (!encryptionService.isEnabled()) {
+                vscode.window.showInformationMessage(
+                    vscode.l10n.t('No master password is set.')
+                );
+                return;
+            }
+            if (encryptionService.isUnlocked()) {
+                vscode.window.showInformationMessage(
+                    vscode.l10n.t('Connections are unlocked, so the master password does not need to be reset. To stop using it, run "Remove Master Password".')
+                );
+                return;
+            }
+
+            const syncOn = !!vscode.workspace.getConfiguration('remoteBridge.security').get<boolean>('syncConnections');
+            const detail = [
+                vscode.l10n.t('All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.'),
+                vscode.l10n.t('Encrypted backups are kept. If you remember the password later, set a master password again and run "Restore from Backup".'),
+                ...(syncOn
+                    ? [vscode.l10n.t('Connection sync is on, so the reset may also remove the synced connections on your other devices.')]
+                    : []),
+            ].join('\n\n');
+            const resetLabel = vscode.l10n.t('Delete All Connections and Reset');
+            const confirm = await vscode.window.showWarningMessage(
+                vscode.l10n.t('Reset the forgotten master password?'),
+                { modal: true, detail },
+                resetLabel
+            );
+            if (confirm !== resetLabel) {
+                return;
+            }
+
+            let reset: boolean;
+            try {
+                reset = await connectionManager.resetForgottenMasterPassword();
+            } catch (err) {
+                vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+                return;
+            }
+            applySyncRegistration();
+            setEncryptionContextKeys(encryptionService);
+            if (reset) {
+                vscode.window.showInformationMessage(
+                    vscode.l10n.t('Master password reset. All connections were deleted.')
+                );
+            }
+        })
+    );
+
     // Unlock Master Password
     context.subscriptions.push(
         vscode.commands.registerCommand('remoteBridge.unlockMasterPassword', async () => {
@@ -1802,9 +1853,19 @@ async function promptMasterPassword(encryption: EncryptionService): Promise<bool
             return true;
         }
 
-        vscode.window.showErrorMessage(
-            vscode.l10n.t('Incorrect master password. {0} attempts remaining.', String(2 - attempts))
-        );
+        const remaining = 2 - attempts;
+        const message = vscode.l10n.t('Incorrect master password. {0} attempts remaining.', String(remaining));
+        if (remaining > 0) {
+            vscode.window.showErrorMessage(message);
+        } else {
+            // Last attempt failed: offer the way out for a forgotten password.
+            const forgot = vscode.l10n.t('Forgot Password?');
+            void vscode.window.showErrorMessage(message, forgot).then((choice) => {
+                if (choice === forgot) {
+                    void vscode.commands.executeCommand('remoteBridge.resetMasterPassword');
+                }
+            });
+        }
     }
 
     return false;

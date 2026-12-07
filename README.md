@@ -211,7 +211,7 @@ The Remote Bridge sidebar has three sections:
 | 📁 | Add Folder |
 | 🔄 | Refresh |
 | 🔍 | Search saved connections and live-filter the tree |
-| ⋯ (overflow menu) | Import, Export, Set/Change/Remove Master Password, Lock/Unlock Connections, Backup/Restore |
+| ⋯ (overflow menu) | Import, Export, Set/Change/Remove Master Password, Lock/Unlock Connections, Reset Forgotten Master Password (while locked), Backup/Restore |
 
 ### Working with Connections
 
@@ -296,6 +296,7 @@ All commands are accessible via `Ctrl+Shift+P` (or `Cmd+Shift+P` on Mac):
 | Remote Bridge: Set Master Password | Encrypt all connections with a master password (shown when encryption is off) |
 | Remote Bridge: Change Master Password | Change the current master password (shown when encryption is on) |
 | Remote Bridge: Remove Master Password | Decrypt and remove the master password |
+| Remote Bridge: Reset Forgotten Master Password | Delete all saved connections on this device and turn the master password off (shown only while locked) |
 | Remote Bridge: Lock Connections | Clear the decryption key from memory |
 | Remote Bridge: Unlock Connections | Prompt for the master password to unlock the panel |
 | Remote Bridge: Restore from Backup | Restore connections from an encrypted local backup |
@@ -360,6 +361,9 @@ Use **Lock Connections** to clear the decryption key from memory (connections be
 To remove encryption entirely:  
 Command Palette → **Remote Bridge: Remove Master Password**
 
+**Forgot the master password?**  
+The master password is never stored, so it cannot be recovered and the encrypted connections cannot be decrypted without it. To start over, click **Reset it** under *Connections are locked*, choose **Forgot Password?** after the third wrong password, or run **Remote Bridge: Reset Forgotten Master Password**. After a confirmation, the saved connections, folders and their passwords on this device are deleted and the master password is turned off. Encrypted backups are kept: if you remember the old password later, set a master password again and run **Restore from Backup**, which asks for the backup's password. Backups keep rotating while a master password is set (see [Backups](#backups)), so restore before new daily backups replace the old ones. With connection sync on, the reset may also remove the synced connections on your other devices.
+
 ## Connection Sync
 
 Remote Bridge can synchronize your connections — including passwords — across multiple devices using VS Code's built-in Settings Sync.
@@ -373,7 +377,7 @@ Remote Bridge can synchronize your connections — including passwords — acros
 3. Sign into VS Code Settings Sync on all your devices
 4. Set the **same master password** on every device
 
-Your connections are encrypted with AES-256-GCM before being handed to Settings Sync. The master password itself is never synced — it stays in VS Code SecretStorage on each device.
+Your connections are encrypted with AES-256-GCM before being handed to Settings Sync. The master password itself is never synced or stored — you enter it on each device to unlock.
 
 **Merging connections from multiple devices**
 

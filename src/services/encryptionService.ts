@@ -370,6 +370,36 @@ export class EncryptionService {
     }
 
     /**
+     * Forgotten master password: delete the encrypted store, its local shadow and
+     * the encryption metadata without decrypting anything, so the extension starts
+     * over without a master password. Everything stored with the password is lost.
+     *
+     * Only while locked: an unlocked store can be kept with removeMasterPassword().
+     * Backups are left alone; they carry their own salt and can still be restored
+     * with the old password. Callers must also drop the in-memory copies
+     * (ConnectionManager.resetForgottenMasterPassword does).
+     *
+     * @returns true if the store was reset, false if there was nothing to reset
+     *          (no master password) or the store is unlocked.
+     */
+    async resetForgottenMasterPassword(): Promise<boolean> {
+        if (!this.isEnabled() || this._derivedKey) {
+            return false;
+        }
+        // Disable first, as removeMasterPassword() does: from here on the store
+        // reads as unencrypted (and empty) even if one of the later writes fails.
+        await this._globalState.update(ENCRYPTION_META_KEY, undefined);
+        this._lastVerificationHash = null;
+        await this._globalState.update(ENCRYPTED_STORE_KEY, undefined);
+        await this._globalState.update(LOCAL_ENCRYPTED_STORE_KEY, undefined);
+        await this._globalState.update(STORE_KEY, undefined);
+        // Let listeners (tree, status bar, context keys) re-read the state. With
+        // encryption off they treat it like the lock at the end of removeMasterPassword().
+        this._onDidLock.fire();
+        return true;
+    }
+
+    /**
      * Load the connection store (decrypting if necessary).
      */
     async loadStore(): Promise<ConnectionStore | null> {

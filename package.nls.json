@@ -8,7 +8,7 @@
   "view.searchResults.name": "Remote Search",
 
   "welcome.noConnections": "No connections configured.\n[Add Connection](command:remoteBridge.addConnection)\n[Import Connections](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "Connections are locked.\n[Unlock](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "Connections are locked.\n[Unlock](command:remoteBridge.unlockMasterPassword)\nForgot the master password? [Reset it](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "Search file contents directly on the server (ripgrep or grep over SSH) — fast even for folders that were never opened.\n[Search Remote Files](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "Add Connection",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "Unlock Connections",
   "command.lockMasterPassword.title": "Lock Connections",
   "command.removeMasterPassword.title": "Remove Master Password",
+  "command.resetMasterPassword.title": "Reset Forgotten Master Password",
   "command.restoreBackup.title": "Restore from Backup",
   "command.createBackup.title": "Create Backup",
   "command.refresh.title": "Refresh",

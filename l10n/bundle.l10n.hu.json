@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "A Jump Host és érvényes Jump Host-port szükséges.",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "Lehetővé teszi, hogy az MI-ügynök a munkaterület gyökerén kívül olvasson, keressen és parancsokat futtasson. Hasznos a kiszolgálók felügyeletéhez (csomagok telepítése, konfigurációs fájlok szerkesztése, szolgáltatások kezelése). A parancsszűrés csak a lehetőségekhez mérten működik, és minden parancs továbbra is megerősítést kér.",
   "Output was truncated at {0} KB and the command was stopped.": "A kimenet {0} KB-nál megszakadt, és a parancs leállt.",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "A parancs {0} másodperc után időtúllépés miatt leállt (az ezt figyelmen kívül hagyó parancs még futhat a kiszolgálón)."
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "A parancs {0} másodperc után időtúllépés miatt leállt (az ezt figyelmen kívül hagyó parancs még futhat a kiszolgálón).",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "A kapcsolatok fel vannak oldva, ezért a mesterjelszót nem kell visszaállítani. Ha nem szeretné tovább használni, futtassa a „Mesterjelszó eltávolítása” parancsot.",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "Az eszközön tárolt összes kapcsolat és mappa törlődik, a mentett jelszavaikkal együtt. Mesterjelszó nélkül nem állíthatók helyre.",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "A titkosított biztonsági mentések megmaradnak. Ha később eszébe jut a jelszó, állítson be újra mesterjelszót, és futtassa a „Visszaállítás biztonsági mentésből” parancsot.",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "A kapcsolatok szinkronizálása be van kapcsolva, így a visszaállítás a többi eszközén is eltávolíthatja a szinkronizált kapcsolatokat.",
+  "Delete All Connections and Reset": "Összes kapcsolat törlése és visszaállítás",
+  "Reset the forgotten master password?": "Visszaállítja az elfelejtett mesterjelszót?",
+  "Master password reset. All connections were deleted.": "A mesterjelszó visszaállítva. Minden kapcsolat törölve.",
+  "Forgot Password?": "Elfelejtett jelszó?"
 }

@@ -8,7 +8,7 @@
   "view.searchResults.name": "Віддалений пошук",
 
   "welcome.noConnections": "Немає налаштованих з'єднань.\n[Додати з'єднання](command:remoteBridge.addConnection)\n[Імпортувати з'єднання](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "З'єднання заблоковано.\n[Розблокувати](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "З'єднання заблоковано.\n[Розблокувати](command:remoteBridge.unlockMasterPassword)\nЗабули головний пароль? [Скинути](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "Шукайте у вмісті файлів безпосередньо на сервері (ripgrep або grep через SSH) — швидко навіть у папках, які ще не відкривали.\n[Пошук у віддалених файлах](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "Додати з'єднання",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "Розблокувати з'єднання",
   "command.lockMasterPassword.title": "Заблокувати з'єднання",
   "command.removeMasterPassword.title": "Видалити головний пароль",
+  "command.resetMasterPassword.title": "Скинути забутий головний пароль",
   "command.restoreBackup.title": "Відновити з резервної копії",
   "command.createBackup.title": "Створити резервну копію",
   "command.refresh.title": "Оновити",

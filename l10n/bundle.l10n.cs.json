@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "Je vyžadován jump host a platný port jump hostu.",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "Povolí AI agentovi číst, vyhledávat a spouštět příkazy mimo kořen pracovního prostoru. Užitečné pro správu serveru (instalace balíčků, úprava konfiguračních souborů, správa služeb). Filtrování příkazů je pouze orientační a každý příkaz stále vyžaduje potvrzení.",
   "Output was truncated at {0} KB and the command was stopped.": "Výstup byl zkrácen na {0} KB a příkaz byl zastaven.",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Příkaz vypršel po {0} sekundách a byl zastaven (příkaz, který to ignoruje, může na serveru stále běžet)."
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Příkaz vypršel po {0} sekundách a byl zastaven (příkaz, který to ignoruje, může na serveru stále běžet).",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "Připojení jsou odemčena, takže hlavní heslo není potřeba resetovat. Pokud ho už nechcete používat, spusťte „Odebrat hlavní heslo“.",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "Všechna uložená připojení a složky na tomto zařízení budou smazány, včetně uložených hesel. Bez hlavního hesla je nelze obnovit.",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "Šifrované zálohy zůstanou zachovány. Pokud si heslo později vybavíte, nastavte znovu hlavní heslo a spusťte „Obnovit ze zálohy“.",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "Synchronizace připojení je zapnutá, takže reset může odstranit synchronizovaná připojení i na vašich dalších zařízeních.",
+  "Delete All Connections and Reset": "Smazat všechna připojení a resetovat",
+  "Reset the forgotten master password?": "Resetovat zapomenuté hlavní heslo?",
+  "Master password reset. All connections were deleted.": "Hlavní heslo bylo resetováno. Všechna připojení byla smazána.",
+  "Forgot Password?": "Zapomenuté heslo?"
 }

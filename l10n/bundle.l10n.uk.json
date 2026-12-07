@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "Потрібні проміжний хост (jump host) та дійсний порт.",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "Дозволяє агенту ШІ читати, шукати та виконувати команди поза коренем робочої області. Корисно для адміністрування сервера (встановлення пакетів, редагування конфігураційних файлів, керування службами). Фільтрація команд працює за принципом найкращих зусиль, і кожна команда все одно потребує підтвердження.",
   "Output was truncated at {0} KB and the command was stopped.": "Вивід обрізано на {0} КБ, команду зупинено.",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Команда перевищила час очікування ({0} с) і була зупинена (команда, що це ігнорує, може все ще виконуватися на сервері)."
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Команда перевищила час очікування ({0} с) і була зупинена (команда, що це ігнорує, може все ще виконуватися на сервері).",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "З'єднання розблоковано, тому скидати головний пароль не потрібно. Щоб припинити його використання, виконайте «Видалити головний пароль».",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "Усі збережені з'єднання та папки на цьому пристрої, разом зі збереженими паролями, буде видалено. Без головного пароля їх неможливо відновити.",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "Зашифровані резервні копії буде збережено. Якщо пізніше ви згадаєте пароль, знову встановіть головний пароль і виконайте «Відновити з резервної копії».",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "Синхронізацію з'єднань увімкнено, тому скидання може також видалити синхронізовані з'єднання на інших ваших пристроях.",
+  "Delete All Connections and Reset": "Видалити всі з'єднання та скинути",
+  "Reset the forgotten master password?": "Скинути забутий головний пароль?",
+  "Master password reset. All connections were deleted.": "Головний пароль скинуто. Усі з'єднання видалено.",
+  "Forgot Password?": "Забули пароль?"
 }

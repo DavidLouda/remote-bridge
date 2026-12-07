@@ -8,7 +8,7 @@
   "view.searchResults.name": "Recherche distante",
 
   "welcome.noConnections": "Aucune connexion configurée.\n[Ajouter une connexion](command:remoteBridge.addConnection)\n[Importer des connexions](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "Les connexions sont verrouillées.\n[Déverrouiller](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "Les connexions sont verrouillées.\n[Déverrouiller](command:remoteBridge.unlockMasterPassword)\nMot de passe principal oublié ? [Réinitialiser](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "Recherchez dans le contenu des fichiers directement sur le serveur (ripgrep ou grep via SSH) — rapide même pour les dossiers jamais ouverts.\n[Rechercher dans les fichiers distants](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "Ajouter une connexion",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "Déverrouiller les connexions",
   "command.lockMasterPassword.title": "Verrouiller les connexions",
   "command.removeMasterPassword.title": "Supprimer le mot de passe principal",
+  "command.resetMasterPassword.title": "Réinitialiser le mot de passe principal oublié",
   "command.restoreBackup.title": "Restaurer depuis la sauvegarde",
   "command.createBackup.title": "Créer une sauvegarde",
   "command.refresh.title": "Actualiser",

@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "Wymagany jest host pośredniczący (jump host) i prawidłowy port.",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "Pozwala agentowi AI czytać, przeszukiwać i uruchamiać polecenia poza katalogiem głównym obszaru roboczego. Przydatne do administrowania serwerem (instalowanie pakietów, edycja plików konfiguracyjnych, zarządzanie usługami). Filtrowanie poleceń działa w miarę możliwości, a każde polecenie nadal wymaga potwierdzenia.",
   "Output was truncated at {0} KB and the command was stopped.": "Dane wyjściowe zostały obcięte po {0} KB, a polecenie zatrzymano.",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Polecenie przekroczyło limit czasu po {0} s i zostało zatrzymane (polecenie, które to ignoruje, może nadal działać na serwerze)."
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Polecenie przekroczyło limit czasu po {0} s i zostało zatrzymane (polecenie, które to ignoruje, może nadal działać na serwerze).",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "Połączenia są odblokowane, więc nie trzeba resetować hasła głównego. Aby przestać go używać, uruchom „Usuń hasło główne”.",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "Wszystkie zapisane połączenia i foldery na tym urządzeniu, łącznie z zapisanymi hasłami, zostaną usunięte. Bez hasła głównego nie można ich odzyskać.",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "Zaszyfrowane kopie zapasowe zostaną zachowane. Jeśli później przypomnisz sobie hasło, ustaw ponownie hasło główne i uruchom „Przywróć z kopii zapasowej”.",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "Synchronizacja połączeń jest włączona, więc reset może usunąć zsynchronizowane połączenia także na innych urządzeniach.",
+  "Delete All Connections and Reset": "Usuń wszystkie połączenia i zresetuj",
+  "Reset the forgotten master password?": "Zresetować zapomniane hasło główne?",
+  "Master password reset. All connections were deleted.": "Hasło główne zostało zresetowane. Wszystkie połączenia zostały usunięte.",
+  "Forgot Password?": "Nie pamiętasz hasła?"
 }

@@ -8,7 +8,7 @@
   "view.searchResults.name": "Vzdálené hledání",
 
   "welcome.noConnections": "Žádná připojení nejsou nastavena.\n[Přidat připojení](command:remoteBridge.addConnection)\n[Importovat připojení](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "Připojení jsou zamčena.\n[Odemknout](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "Připojení jsou zamčena.\n[Odemknout](command:remoteBridge.unlockMasterPassword)\nZapomněli jste hlavní heslo? [Resetovat](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "Hledejte v obsahu souborů přímo na serveru (ripgrep nebo grep přes SSH) — rychle i ve složkách, které jste ještě neotevřeli.\n[Hledat ve vzdálených souborech](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "Přidat připojení",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "Odemknout připojení",
   "command.lockMasterPassword.title": "Zamknout připojení",
   "command.removeMasterPassword.title": "Odebrat hlavní heslo",
+  "command.resetMasterPassword.title": "Resetovat zapomenuté hlavní heslo",
   "command.restoreBackup.title": "Obnovit ze zálohy",
   "command.createBackup.title": "Vytvořit zálohu",
   "command.refresh.title": "Obnovit",

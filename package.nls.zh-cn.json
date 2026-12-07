@@ -8,7 +8,7 @@
   "view.searchResults.name": "远程搜索",
 
   "welcome.noConnections": "未配置连接。\n[添加连接](command:remoteBridge.addConnection)\n[导入连接](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "连接已锁定。\n[解锁](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "连接已锁定。\n[解锁](command:remoteBridge.unlockMasterPassword)\n忘记主密码？[重置](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "直接在服务器上搜索文件内容（通过 SSH 运行 ripgrep 或 grep）——即使是从未打开过的文件夹也很快。\n[搜索远程文件](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "添加连接",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "解锁连接",
   "command.lockMasterPassword.title": "锁定连接",
   "command.removeMasterPassword.title": "移除主密码",
+  "command.resetMasterPassword.title": "重置忘记的主密码",
   "command.restoreBackup.title": "从备份恢复",
   "command.createBackup.title": "创建备份",
   "command.refresh.title": "刷新",

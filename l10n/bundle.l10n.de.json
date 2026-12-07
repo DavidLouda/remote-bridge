@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "Jump-Host und ein gültiger Jump-Port sind erforderlich.",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "Erlaubt dem KI-Agenten, außerhalb des Workspace-Stammverzeichnisses zu lesen, zu suchen und Befehle auszuführen. Nützlich für die Serververwaltung (Pakete installieren, Konfigurationsdateien bearbeiten, Dienste verwalten). Die Befehlsfilterung ist nur ein Best-Effort-Schutz, und jeder Befehl erfordert weiterhin eine Bestätigung.",
   "Output was truncated at {0} KB and the command was stopped.": "Die Ausgabe wurde bei {0} KB abgeschnitten und der Befehl wurde gestoppt.",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Zeitüberschreitung des Befehls nach {0} Sekunden, er wurde gestoppt (ein Befehl, der dies ignoriert, läuft möglicherweise noch auf dem Server)."
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "Zeitüberschreitung des Befehls nach {0} Sekunden, er wurde gestoppt (ein Befehl, der dies ignoriert, läuft möglicherweise noch auf dem Server).",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "Die Verbindungen sind entsperrt, daher muss das Master-Passwort nicht zurückgesetzt werden. Um es nicht mehr zu verwenden, führen Sie „Master-Passwort entfernen“ aus.",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "Alle gespeicherten Verbindungen und Ordner auf diesem Gerät werden einschließlich ihrer gespeicherten Passwörter gelöscht. Ohne das Master-Passwort können sie nicht wiederhergestellt werden.",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "Verschlüsselte Sicherungen bleiben erhalten. Wenn Ihnen das Passwort später wieder einfällt, legen Sie erneut ein Master-Passwort fest und führen Sie „Aus Sicherung wiederherstellen“ aus.",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "Die Verbindungssynchronisierung ist aktiviert, daher kann das Zurücksetzen die synchronisierten Verbindungen auch auf Ihren anderen Geräten entfernen.",
+  "Delete All Connections and Reset": "Alle Verbindungen löschen und zurücksetzen",
+  "Reset the forgotten master password?": "Vergessenes Master-Passwort zurücksetzen?",
+  "Master password reset. All connections were deleted.": "Master-Passwort zurückgesetzt. Alle Verbindungen wurden gelöscht.",
+  "Forgot Password?": "Passwort vergessen?"
 }

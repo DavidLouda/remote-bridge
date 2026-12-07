@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "Se requieren el host de salto y un puerto de salto válido.",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "Permite al agente de IA leer, buscar y ejecutar comandos fuera de la raíz del espacio de trabajo. Útil para la administración de servidores (instalar paquetes, editar archivos de configuración, gestionar servicios). El filtrado de comandos es de mejor esfuerzo y cada comando sigue pidiendo confirmación.",
   "Output was truncated at {0} KB and the command was stopped.": "La salida se truncó en {0} KB y el comando se detuvo.",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "El comando superó el tiempo de espera tras {0} segundos y se detuvo (un comando que lo ignore puede seguir ejecutándose en el servidor)."
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "El comando superó el tiempo de espera tras {0} segundos y se detuvo (un comando que lo ignore puede seguir ejecutándose en el servidor).",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "Las conexiones están desbloqueadas, por lo que no es necesario restablecer la contraseña maestra. Para dejar de usarla, ejecute \"Eliminar contraseña maestra\".",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "Se eliminarán todas las conexiones y carpetas guardadas en este dispositivo, incluidas sus contraseñas guardadas. Sin la contraseña maestra no se pueden recuperar.",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "Las copias de seguridad cifradas se conservan. Si más adelante recuerda la contraseña, vuelva a establecer una contraseña maestra y ejecute \"Restaurar desde la copia de seguridad\".",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "La sincronización de conexiones está activada, por lo que el restablecimiento también puede eliminar las conexiones sincronizadas en sus otros dispositivos.",
+  "Delete All Connections and Reset": "Eliminar todas las conexiones y restablecer",
+  "Reset the forgotten master password?": "¿Restablecer la contraseña maestra olvidada?",
+  "Master password reset. All connections were deleted.": "Contraseña maestra restablecida. Se eliminaron todas las conexiones.",
+  "Forgot Password?": "¿Olvidó la contraseña?"
 }

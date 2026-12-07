@@ -8,7 +8,7 @@
   "view.searchResults.name": "Búsqueda remota",
 
   "welcome.noConnections": "No hay conexiones configuradas.\n[Añadir conexión](command:remoteBridge.addConnection)\n[Importar conexiones](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "Las conexiones están bloqueadas.\n[Desbloquear](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "Las conexiones están bloqueadas.\n[Desbloquear](command:remoteBridge.unlockMasterPassword)\n¿Olvidó la contraseña maestra? [Restablecer](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "Busque en el contenido de los archivos directamente en el servidor (ripgrep o grep mediante SSH): rápido incluso en carpetas que nunca se han abierto.\n[Buscar en archivos remotos](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "Añadir conexión",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "Desbloquear conexiones",
   "command.lockMasterPassword.title": "Bloquear conexiones",
   "command.removeMasterPassword.title": "Eliminar contraseña maestra",
+  "command.resetMasterPassword.title": "Restablecer contraseña maestra olvidada",
   "command.restoreBackup.title": "Restaurar desde la copia de seguridad",
   "command.createBackup.title": "Crear copia de seguridad",
   "command.refresh.title": "Actualizar",

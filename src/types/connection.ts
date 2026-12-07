@@ -288,22 +288,25 @@ export const CONNECTION_STORE_VERSION = 1;
 
 // ─── Secret Storage Keys ────────────────────────────────────────────
 
+/** Prefix shared by every connection secret key (`remote-bridge.connection.<id>.<kind>`). */
+export const CONNECTION_SECRET_KEY_PREFIX = 'remote-bridge.connection.';
+
 export function secretKeyForPassword(connectionId: string): string {
-    return `remote-bridge.connection.${connectionId}.password`;
+    return `${CONNECTION_SECRET_KEY_PREFIX}${connectionId}.password`;
 }
 
 export function secretKeyForPassphrase(connectionId: string): string {
-    return `remote-bridge.connection.${connectionId}.passphrase`;
+    return `${CONNECTION_SECRET_KEY_PREFIX}${connectionId}.passphrase`;
 }
 
 export function secretKeyForProxyPassword(connectionId: string): string {
-    return `remote-bridge.connection.${connectionId}.proxyPassword`;
+    return `${CONNECTION_SECRET_KEY_PREFIX}${connectionId}.proxyPassword`;
 }
 
 export function secretKeyForJumpPassword(connectionId: string): string {
-    return `remote-bridge.connection.${connectionId}.jumpPassword`;
+    return `${CONNECTION_SECRET_KEY_PREFIX}${connectionId}.jumpPassword`;
 }
 
 export function secretKeyForJumpPassphrase(connectionId: string): string {
-    return `remote-bridge.connection.${connectionId}.jumpPassphrase`;
+    return `${CONNECTION_SECRET_KEY_PREFIX}${connectionId}.jumpPassphrase`;
 }

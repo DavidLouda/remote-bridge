@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "ジャンプホストと有効なジャンプポートが必要です。",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "AI エージェントがワークスペースのルート外で読み取り、検索、コマンド実行を行えるようにします。サーバー管理 (パッケージのインストール、設定ファイルの編集、サービスの管理) に便利です。コマンドのフィルタリングはベストエフォートであり、すべてのコマンドで引き続き確認が求められます。",
   "Output was truncated at {0} KB and the command was stopped.": "出力が {0} KB で切り捨てられ、コマンドは停止されました。",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "コマンドは {0} 秒後にタイムアウトし、停止されました (これを無視するコマンドはサーバー上で実行され続ける可能性があります)。"
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "コマンドは {0} 秒後にタイムアウトし、停止されました (これを無視するコマンドはサーバー上で実行され続ける可能性があります)。",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "接続はロック解除されているため、マスターパスワードをリセットする必要はありません。使用をやめるには「マスターパスワードを削除」を実行してください。",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "このデバイスに保存されているすべての接続とフォルダー（保存されたパスワードを含む）が削除されます。マスターパスワードがなければ復元できません。",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "暗号化されたバックアップは保持されます。後でパスワードを思い出した場合は、マスターパスワードを再度設定して「バックアップから復元」を実行してください。",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "接続の同期がオンになっているため、リセットにより他のデバイス上の同期された接続も削除される場合があります。",
+  "Delete All Connections and Reset": "すべての接続を削除してリセット",
+  "Reset the forgotten master password?": "忘れたマスターパスワードをリセットしますか？",
+  "Master password reset. All connections were deleted.": "マスターパスワードをリセットしました。すべての接続が削除されました。",
+  "Forgot Password?": "パスワードを忘れた場合"
 }

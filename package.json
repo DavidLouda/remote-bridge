@@ -2,7 +2,7 @@
   "name": "remote-bridge",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "3.7.1",
+  "version": "3.7.2",
   "publisher": "DavidLouda",
   "author": {
     "name": "David Louda"
@@ -224,6 +224,12 @@
         "category": "Remote Bridge"
       },
       {
+        "command": "remoteBridge.resetMasterPassword",
+        "title": "%command.resetMasterPassword.title%",
+        "icon": "$(discard)",
+        "category": "Remote Bridge"
+      },
+      {
         "command": "remoteBridge.restoreBackup",
         "title": "%command.restoreBackup.title%",
         "icon": "$(history)",
@@ -374,6 +380,11 @@
         {
           "command": "remoteBridge.removeMasterPassword",
           "when": "view == remoteBridge.connections && remoteBridge.encryptionEnabled",
+          "group": "overflow@6"
+        },
+        {
+          "command": "remoteBridge.resetMasterPassword",
+          "when": "view == remoteBridge.connections && remoteBridge.encryptionEnabled && !remoteBridge.encryptionUnlocked",
           "group": "overflow@6"
         },
         {
@@ -539,6 +550,10 @@
         },
         {
           "command": "remoteBridge.unlockMasterPassword",
+          "when": "remoteBridge.encryptionEnabled && !remoteBridge.encryptionUnlocked"
+        },
+        {
+          "command": "remoteBridge.resetMasterPassword",
           "when": "remoteBridge.encryptionEnabled && !remoteBridge.encryptionUnlocked"
         },
         {

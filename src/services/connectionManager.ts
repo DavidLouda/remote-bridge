@@ -6,6 +6,7 @@ import {
     ConnectionStore,
     Tombstone,
     CONNECTION_STORE_VERSION,
+    CONNECTION_SECRET_KEY_PREFIX,
     secretKeyForPassword,
     secretKeyForPassphrase,
     secretKeyForProxyPassword,
@@ -1116,6 +1117,62 @@ export class ConnectionManager implements vscode.Disposable {
             await this._saveCore(false); // do not merge the persisted store back in
             this._onDidChange.fire();
         });
+    }
+
+    /**
+     * Forgotten master password: delete the encrypted store and the encryption
+     * metadata (EncryptionService.resetForgottenMasterPassword), then forget every
+     * connection and folder. That includes the decrypted copy kept in memory for
+     * the merge after a re-unlock: load() would otherwise pick it up as the local
+     * source and write it back, now without encryption. Finally the connections'
+     * saved secrets are deleted where VS Code can list them.
+     *
+     * @returns false if nothing was reset (no master password, or the store is unlocked).
+     */
+    async resetForgottenMasterPassword(): Promise<boolean> {
+        const reset = await this._withLock(async () => {
+            if (!(await this._encryption.resetForgottenMasterPassword())) {
+                return false;
+            }
+            this._storeVersion++;
+            this._store = { version: CONNECTION_STORE_VERSION, folders: [], connections: [] };
+            this._pendingLocalStore = null;
+            this._droppedOnLock = false;
+            this._loaded = true;
+            return true;
+        });
+        if (!reset) {
+            return false;
+        }
+        await this._deleteAllConnectionSecrets();
+        this._onDidChange.fire();
+        return true;
+    }
+
+    /**
+     * Delete the saved secrets of all connections. Their ids are only known from the
+     * store, so this lists the secret keys; VS Code versions without
+     * SecretStorage.keys() keep the orphaned entries (they are never read again).
+     */
+    private async _deleteAllConnectionSecrets(): Promise<void> {
+        if (typeof this._secrets.keys !== 'function') {
+            return;
+        }
+        let keys: string[];
+        try {
+            keys = await this._secrets.keys();
+        } catch {
+            return;
+        }
+        for (const key of keys) {
+            if (key.startsWith(CONNECTION_SECRET_KEY_PREFIX)) {
+                try {
+                    await this._secrets.delete(key);
+                } catch {
+                    // Best effort: a leftover secret is unreachable without its connection.
+                }
+            }
+        }
     }
 
     private _requireStore(): ConnectionStore {

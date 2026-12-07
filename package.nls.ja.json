@@ -8,7 +8,7 @@
   "view.searchResults.name": "リモート検索",
 
   "welcome.noConnections": "接続が構成されていません。\n[接続を追加](command:remoteBridge.addConnection)\n[接続をインポート](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "接続はロックされています。\n[ロック解除](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "接続はロックされています。\n[ロック解除](command:remoteBridge.unlockMasterPassword)\nマスターパスワードを忘れましたか？[リセット](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "サーバー上で直接ファイルの内容を検索します (SSH 経由の ripgrep または grep)。一度も開いていないフォルダーでも高速です。\n[リモート ファイルを検索](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "接続を追加",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "接続をロック解除",
   "command.lockMasterPassword.title": "接続をロック",
   "command.removeMasterPassword.title": "マスターパスワードを削除",
+  "command.resetMasterPassword.title": "忘れたマスターパスワードをリセット",
   "command.restoreBackup.title": "バックアップから復元",
   "command.createBackup.title": "バックアップを作成",
   "command.refresh.title": "更新",

@@ -489,5 +489,13 @@
   "Jump host and a valid jump port are required.": "需要跳板机和有效的跳板端口。",
   "Allow the AI agent to read, search, and run commands outside the workspace root. Useful for server administration (installing packages, editing config files, managing services). Command filtering is best-effort and every command still asks for confirmation.": "允许 AI 代理在工作区根目录之外读取、搜索和运行命令。适用于服务器管理（安装软件包、编辑配置文件、管理服务）。命令过滤仅为尽力而为，每条命令仍需确认。",
   "Output was truncated at {0} KB and the command was stopped.": "输出已在 {0} KB 处截断，命令已停止。",
-  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "命令在 {0} 秒后超时并已停止（忽略此操作的命令可能仍在服务器上运行）。"
+  "Command timed out after {0} seconds and was stopped (a command that ignores this may still be running on the server).": "命令在 {0} 秒后超时并已停止（忽略此操作的命令可能仍在服务器上运行）。",
+  "Connections are unlocked, so the master password does not need to be reset. To stop using it, run \"Remove Master Password\".": "连接已解锁，因此无需重置主密码。如果不再使用主密码，请运行“移除主密码”。",
+  "All saved connections and folders on this device, including their saved passwords, will be deleted. Without the master password they cannot be recovered.": "此设备上所有已保存的连接和文件夹（包括已保存的密码）都将被删除。没有主密码就无法恢复它们。",
+  "Encrypted backups are kept. If you remember the password later, set a master password again and run \"Restore from Backup\".": "加密的备份会被保留。如果您以后想起了密码，请重新设置主密码，然后运行“从备份恢复”。",
+  "Connection sync is on, so the reset may also remove the synced connections on your other devices.": "连接同步已开启，因此重置也可能会删除您其他设备上已同步的连接。",
+  "Delete All Connections and Reset": "删除所有连接并重置",
+  "Reset the forgotten master password?": "要重置忘记的主密码吗？",
+  "Master password reset. All connections were deleted.": "主密码已重置。所有连接均已删除。",
+  "Forgot Password?": "忘记密码？"
 }

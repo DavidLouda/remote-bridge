@@ -8,7 +8,7 @@
   "view.searchResults.name": "Wyszukiwanie zdalne",
 
   "welcome.noConnections": "Brak skonfigurowanych połączeń.\n[Dodaj połączenie](command:remoteBridge.addConnection)\n[Importuj połączenia](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "Połączenia są zablokowane.\n[Odblokuj](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "Połączenia są zablokowane.\n[Odblokuj](command:remoteBridge.unlockMasterPassword)\nNie pamiętasz hasła głównego? [Zresetuj je](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "Przeszukuj zawartość plików bezpośrednio na serwerze (ripgrep lub grep przez SSH) — szybko nawet w folderach, których nigdy nie otwarto.\n[Przeszukaj pliki zdalne](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "Dodaj połączenie",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "Odblokuj połączenia",
   "command.lockMasterPassword.title": "Zablokuj połączenia",
   "command.removeMasterPassword.title": "Usuń hasło główne",
+  "command.resetMasterPassword.title": "Zresetuj zapomniane hasło główne",
   "command.restoreBackup.title": "Przywróć z kopii zapasowej",
   "command.createBackup.title": "Utwórz kopię zapasową",
   "command.refresh.title": "Odśwież",

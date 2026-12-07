@@ -5,6 +5,11 @@ All notable changes to the **Remote Bridge** extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.7.2] - 2026-12-07
+
+### Added
+- **Reset a forgotten master password** — new command **Remote Bridge: Reset Forgotten Master Password**, offered only while connections are locked: from the `⋯` menu, the *Forgot the master password?* link in the locked Connections panel, or the **Forgot Password?** button after the third wrong password. After a confirmation it deletes the saved connections, folders and their passwords on this device and turns the master password off, so you can start over. Encrypted backups are kept; if you remember the old password later, set a master password again and use **Restore from Backup**. With connection sync on, the confirmation warns that the reset may also remove the synced connections on your other devices. Nothing changes unless you run the command. Requested in [#29](https://github.com/DavidLouda/remote-bridge/issues/29) — thanks to [@luckman212](https://github.com/luckman212) for the suggestion.
+
 ## [3.7.1] - 2026-12-04
 
 ### Security

@@ -8,7 +8,7 @@
   "view.searchResults.name": "Távoli keresés",
 
   "welcome.noConnections": "Nincsenek beállított kapcsolatok.\n[Kapcsolat hozzáadása](command:remoteBridge.addConnection)\n[Kapcsolatok importálása](command:remoteBridge.import)",
-  "welcome.connectionsLocked": "A kapcsolatok zárolva vannak.\n[Feloldás](command:remoteBridge.unlockMasterPassword)",
+  "welcome.connectionsLocked": "A kapcsolatok zárolva vannak.\n[Feloldás](command:remoteBridge.unlockMasterPassword)\nElfelejtette a mesterjelszót? [Visszaállítás](command:remoteBridge.resetMasterPassword)",
   "welcome.searchResults": "Keressen a fájlok tartalmában közvetlenül a szerveren (ripgrep vagy grep SSH-n keresztül) — gyorsan még a soha meg nem nyitott mappákban is.\n[Keresés a távoli fájlokban](command:remoteBridge.searchRemote)",
 
   "command.addConnection.title": "Kapcsolat hozzáadása",
@@ -38,6 +38,7 @@
   "command.unlockMasterPassword.title": "Kapcsolatok feloldása",
   "command.lockMasterPassword.title": "Kapcsolatok zárolása",
   "command.removeMasterPassword.title": "Mesterjelszó eltávolítása",
+  "command.resetMasterPassword.title": "Elfelejtett mesterjelszó visszaállítása",
   "command.restoreBackup.title": "Visszaállítás biztonsági mentésből",
   "command.createBackup.title": "Biztonsági mentés létrehozása",
   "command.refresh.title": "Frissítés",
