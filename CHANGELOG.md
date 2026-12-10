@@ -5,6 +5,11 @@ All notable changes to the **Remote Bridge** extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **illumos as a connection OS** — new per-connection Operating System option. Shell commands are adapted to illumos' native (non-GNU) tools: `grep` without GNU long options or `-m`, `cp -Rp` instead of `cp -a`, and mode-preserving writes via `cp -p` instead of `chmod --reference`. Server-side search already worked via the `busybox` probe fallback, whose `grep -rnHs` is valid on illumos. Known limitation: the Copilot `#remoteSearch` content search cannot filter by file glob server-side on illumos (no `grep --include`), so `namePattern`/`excludePattern` are not honoured there; the Search view still filters client-side.
+
 ## [3.7.2] - 2026-12-07
 
 ### Added
