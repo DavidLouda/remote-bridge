@@ -26,7 +26,7 @@ const SUPPORTED_PROXY_TYPES: ReadonlySet<NonNullable<ConnectionConfig['proxy']>[
     'socks5',
     'http',
 ]);
-const SUPPORTED_OS: ReadonlySet<RemoteOS> = new Set(['linux', 'macos', 'windows']);
+const SUPPORTED_OS: ReadonlySet<RemoteOS> = new Set(['linux', 'macos', 'windows', 'illumos']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);

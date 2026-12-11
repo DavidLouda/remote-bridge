@@ -21,7 +21,7 @@ Work with remote file systems over **SSH**, **SFTP**, **FTP**, and **FTPS** dire
 | **Connection manager** | Folders, drag & drop, multi-select, duplicate, import preview with per-entry selection, import from Remote Bridge JSON / `~/.ssh/config` / WinSCP / SSH FS / FileZilla / PuTTY / Total Commander, export to JSON / SSH Config |
 | **Security** | Passwords in VS Code SecretStorage; optional AES-256-GCM master password encryption; optional cross-device sync via VS Code Settings Sync |
 | **AI (Copilot)** | `@bridge` chat participant + 3 built-in tools (`#remoteRun`, `#remoteRead`, `#remoteSearch`); opt-in **Full SSH Access** mode per connection for server administration |
-| **Multi-OS** | Per-connection OS setting — Linux, macOS, Windows (PowerShell) |
+| **Multi-OS** | Per-connection OS setting — Linux, macOS, illumos, Windows (PowerShell) |
 | **Localization** | 12 languages: EN, CS, DE, FR, ES, PL, HU, SK, UK, ZH-CN, KO, JA |
 
 ## Features
@@ -31,9 +31,9 @@ Work with remote file systems over **SSH**, **SFTP**, **FTP**, and **FTPS** dire
 - **FTP / FTPS** — Secure and plain FTP file browsing and transfers via `basic-ftp`
 
 ### 🖥️ Multi-OS Support
-- Each connection has an **Operating System** setting — **Linux** (default), **macOS**, or **Windows**
+- Each connection has an **Operating System** setting — **Linux** (default), **macOS**, **illumos**, or **Windows**
 - All shell commands (`stat`, `grep`, `find`, `cp`, `rm`, file read/write, MySQL…) are automatically adapted to the target OS
-- Linux & macOS use POSIX tools; Windows uses PowerShell equivalents (`Get-ChildItem`, `Select-String`, `Copy-Item`, etc.)
+- Linux, macOS & illumos use POSIX tools; Windows uses PowerShell equivalents (`Get-ChildItem`, `Select-String`, `Copy-Item`, etc.). illumos uses its native (non-GNU) `grep`/`cp`/`chmod`, so long-option forms are avoided there.
 - Centralized in a single `shellCommands` module — easy to extend
 
 ### 📂 Native VS Code Integration
@@ -171,7 +171,7 @@ When adding or editing a connection, you'll see a form with these sections:
 | Port | Port number (auto-filled when switching protocol: SSH/SFTP → 22, FTP → 21, FTPS → 990) |
 | Username | Your login username |
 | Remote Path | Starting directory on the server (default: `/`). For SSH/SFTP, use **Detect** to auto-fill the accessible home/login directory when needed. |
-| Operating System | Target OS — `Linux`, `macOS`, or `Windows` (affects shell commands) |
+| Operating System | Target OS — `Linux`, `macOS`, `illumos`, or `Windows` (affects shell commands) |
 
 **Authentication:**
 | Method | Description |

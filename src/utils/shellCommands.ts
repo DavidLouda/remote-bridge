@@ -4,11 +4,20 @@
  * Centralised OS-aware shell command builder.
  *
  * Every tool that needs to execute a shell command on the remote server
- * should delegate to this module so that Linux / macOS / Windows
- * differences are handled in a single place.
+ * should delegate to this module so that Linux / macOS / Windows /
+ * illumos differences are handled in a single place.
  *
  * Convention: all public functions take `os` as the **last** parameter
  * and default to `'linux'` when undefined.
+ *
+ * illumos is POSIX with System V roots, not GNU: its native grep has no
+ * GNU long options (`--color`, `--include`, `--exclude-dir`, `--null`)
+ * and no `-m`, its native cp has no `-a`, and its chmod has no
+ * `--reference`. Its find does support `-maxdepth`, its mktemp does
+ * support `-p` (but `$TMPDIR` overrides `-p`), and on OmniOS/OpenIndiana
+ * `/usr/bin/stat` is GNU coreutils. Functions below branch for
+ * `'illumos'` only where the Linux form would fail; everything else
+ * shares the Linux/POSIX form.
  */
 
 // ─── Path escaping ──────────────────────────────────────────────────
@@ -234,6 +243,14 @@ export function writeInsert(
         // macOS: mktemp without -p; use BSD stat -f '%Lp' instead of --reference
         return `perms=$(stat -f '%Lp' ${p}) && tmpf=$(mktemp) && trap 'rm -f "$tmpf"' EXIT && head -n ${startLine} ${p} > "$tmpf" && cat >> "$tmpf" && tail -n +${startLine + 1} ${p} >> "$tmpf" && chmod "$perms" "$tmpf" 2>/dev/null; mv "$tmpf" ${p}`;
     }
+    if (os === 'illumos') {
+        // illumos mktemp supports -p, but chmod --reference is GNU-only, so
+        // carry the mode with cp -p instead: mktemp creates the file mode
+        // 0600, cp -p overwrites it with the original's mode, and the
+        // truncating redirections below keep that mode. If cp -p fails the
+        // chain aborts rather than silently losing the mode.
+        return `tmpf=$(mktemp -p "$(dirname ${p})") && trap 'rm -f "$tmpf"' EXIT && cp -p ${p} "$tmpf" && head -n ${startLine} ${p} > "$tmpf" && cat >> "$tmpf" && tail -n +${startLine + 1} ${p} >> "$tmpf" && mv "$tmpf" ${p}`;
+    }
     // Linux
     return `tmpf=$(mktemp -p "$(dirname ${p})") && trap 'rm -f "$tmpf"' EXIT && head -n ${startLine} ${p} > "$tmpf" && cat >> "$tmpf" && tail -n +${startLine + 1} ${p} >> "$tmpf" && chmod --reference=${p} "$tmpf" 2>/dev/null; mv "$tmpf" ${p}`;
 }
@@ -260,6 +277,10 @@ export function writeDelete(
     if (os === 'macos') {
         return `perms=$(stat -f '%Lp' ${p}) && tmpf=$(mktemp) && trap 'rm -f "$tmpf"' EXIT && head -n ${startLine - 1} ${p} > "$tmpf" && tail -n +${endLine + 1} ${p} >> "$tmpf" && chmod "$perms" "$tmpf" 2>/dev/null; mv "$tmpf" ${p}`;
     }
+    if (os === 'illumos') {
+        // mktemp -p works; chmod --reference does not — carry the mode with cp -p (see writeInsert).
+        return `tmpf=$(mktemp -p "$(dirname ${p})") && trap 'rm -f "$tmpf"' EXIT && cp -p ${p} "$tmpf" && head -n ${startLine - 1} ${p} > "$tmpf" && tail -n +${endLine + 1} ${p} >> "$tmpf" && mv "$tmpf" ${p}`;
+    }
     return `tmpf=$(mktemp -p "$(dirname ${p})") && trap 'rm -f "$tmpf"' EXIT && head -n ${startLine - 1} ${p} > "$tmpf" && tail -n +${endLine + 1} ${p} >> "$tmpf" && chmod --reference=${p} "$tmpf" 2>/dev/null; mv "$tmpf" ${p}`;
 }
 
@@ -284,6 +305,10 @@ export function writeReplace(
     }
     if (os === 'macos') {
         return `perms=$(stat -f '%Lp' ${p}) && tmpf=$(mktemp) && trap 'rm -f "$tmpf"' EXIT && head -n ${startLine - 1} ${p} > "$tmpf" && cat >> "$tmpf" && tail -n +${endLine + 1} ${p} >> "$tmpf" && chmod "$perms" "$tmpf" 2>/dev/null; mv "$tmpf" ${p}`;
+    }
+    if (os === 'illumos') {
+        // mktemp -p works; chmod --reference does not — carry the mode with cp -p (see writeInsert).
+        return `tmpf=$(mktemp -p "$(dirname ${p})") && trap 'rm -f "$tmpf"' EXIT && cp -p ${p} "$tmpf" && head -n ${startLine - 1} ${p} > "$tmpf" && cat >> "$tmpf" && tail -n +${endLine + 1} ${p} >> "$tmpf" && mv "$tmpf" ${p}`;
     }
     return `tmpf=$(mktemp -p "$(dirname ${p})") && trap 'rm -f "$tmpf"' EXIT && head -n ${startLine - 1} ${p} > "$tmpf" && cat >> "$tmpf" && tail -n +${endLine + 1} ${p} >> "$tmpf" && chmod --reference=${p} "$tmpf" 2>/dev/null; mv "$tmpf" ${p}`;
 }
@@ -343,6 +368,24 @@ export function grepSearch(
         }
         return cmd;
     }
+    if (os === 'illumos') {
+        // illumos /usr/bin/grep is the native grep: no GNU long options
+        // (--color, --include, --exclude-dir) and no --null. -I, -r, -n,
+        // -E, -C and -w are all supported. File-glob and exclude filtering
+        // cannot be expressed here, so fileGlob/excludePattern are not
+        // honoured by this command; the server-side search view filters
+        // results client-side instead.
+        let cmd = `grep -rn -E -I`;
+        if (!caseSensitive) {
+            cmd += ' -i';
+        }
+        if (contextLines > 0) {
+            cmd += ` -C ${contextLines}`;
+        }
+        cmd += ` -e '${escapedPattern}' -- ${p} | head -n ${maxResults}`;
+        // head's exit code hides grep failures, so check the root explicitly
+        return `${rootCheck(p)} && ${cmd} || ${ROOT_MISSING_FALLBACK(p)}`;
+    }
     // Linux & macOS
     let cmd = `grep -rn -E -I --color=never`;
     if (!caseSensitive) {
@@ -383,6 +426,17 @@ export function grepInFile(
         const ctxFlag = contextLines > 0 ? `-Context ${contextLines},${contextLines} ` : '';
         // Line count first, then per-line matches ("path:line:text"); exit 1 when nothing matches.
         return `$ErrorActionPreference = 'Stop'; @(Get-Content -LiteralPath ${p}).Count; $m = @(Select-String -LiteralPath ${p} ${ctxFlag}-Pattern '${escapedPattern}' | Select-Object -First ${maxResults}); if ($m.Count -eq 0) { exit 1 }; $m | ForEach-Object { $_.ToString() }`;
+    }
+    if (os === 'illumos') {
+        // No -m on illumos grep: cap the output with head instead. The exit
+        // code is then head's, so a no-match run exits 0 with only the line
+        // count on stdout; callers treat an empty match body as no matches.
+        let cmd = `_t=${lineCountExpr(p)} && echo "$_t" && grep -n -E -I`;
+        if (contextLines > 0) {
+            cmd += ` -C ${contextLines}`;
+        }
+        cmd += ` -e '${escapedPattern}' -- ${p} | head -n ${maxResults}`;
+        return cmd;
     }
     // Linux & macOS: line count + grep with context
     let cmd = `_t=${lineCountExpr(p)} && echo "$_t" && grep -n -E -I --color=never`;
@@ -429,6 +483,12 @@ export function writeAppend(
         return `$input | Add-Content -LiteralPath ${p}`;
     }
     if (temporaryWrite) {
+        if (os === 'illumos') {
+            // GNU stat -c works on OmniOS/OpenIndiana (/usr/bin/stat is GNU
+            // coreutils there); elsewhere it fails and the mode restore is
+            // skipped rather than blocking the append.
+            return `_perms=$(stat -c '%a' ${p} 2>/dev/null); if [ -n "$_perms" ]; then chmod u+w ${p}; fi; cat >> ${p}; if [ -n "$_perms" ]; then chmod "$_perms" ${p} 2>/dev/null; fi`;
+        }
         if (os === 'macos') {
             return `_perms=$(stat -f '%Lp' ${p}) && chmod u+w ${p} && cat >> ${p}; chmod "$_perms" ${p} 2>/dev/null`;
         }
@@ -447,6 +507,8 @@ export function statPermissions(path: string, os: RemoteOS = 'linux'): string {
     if (os === 'macos') {
         return `stat -f '%Sp %Su:%Sg' ${p} 2>/dev/null || ls -ld ${p} 2>/dev/null | head -1`;
     }
+    // Linux & illumos: on OmniOS/OpenIndiana /usr/bin/stat is GNU coreutils,
+    // so -c works; elsewhere the ls -ld fallback covers a missing stat.
     return `stat -c '%A %U:%G' ${p} 2>/dev/null || ls -ld ${p} 2>/dev/null | head -1`;
 }
 
@@ -465,8 +527,10 @@ export function copyCmd(
             ? `Copy-Item -LiteralPath ${s} -Destination ${d} -Recurse -Force`
             : `Copy-Item -LiteralPath ${s} -Destination ${d} -Force`;
     }
+    // Native illumos cp has no -a (GNU-only); -Rp is the portable form,
+    // same as macOS.
     const flag = recursive
-        ? (os === 'macos' ? '-Rp' : '-a')
+        ? (os === 'macos' || os === 'illumos' ? '-Rp' : '-a')
         : '-p';
     return `cp ${flag} ${s} ${d} 2>&1`.replace(/  +/g, ' ');
 }
@@ -495,6 +559,8 @@ export function findCmd(
         cmd += ` | Select-Object -First ${limit} -ExpandProperty FullName`;
         return cmd;
     }
+    // illumos find supports -maxdepth (and -path/-prune/-name/-type), so it
+    // shares the Linux form below; only cp/grep/chmod need their own branch.
     const escapedPattern = namePattern.replace(/'/g, "'\\''");
     // Never prune the search root itself (e.g. path '/app/node_modules'): `-path` is a
     // glob, so glob characters in the root are escaped.

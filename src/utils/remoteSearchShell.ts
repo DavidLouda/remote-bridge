@@ -50,6 +50,10 @@ const PROBE_MARKER = '__remote_bridge_search_probe__';
 /**
  * Probe which search tool the server has. Prints a marker first so a server
  * without a usable shell (e.g. ForceCommand internal-sftp) is recognised.
+ *
+ * illumos lands on the `busybox` probe: its native grep has no `--version`,
+ * so the GNU/BSD check fails, but `grep -rnHs` is valid on illumos and the
+ * caller filters results by glob client-side.
  */
 export function buildProbeCommand(): string {
     const script = [
