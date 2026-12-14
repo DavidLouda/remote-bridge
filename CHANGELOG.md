@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Open a connection from a link or script** — `vscode://DavidLouda.remote-bridge/open?connection=<name>` connects to a saved connection (same as **Connect** in the Connections panel), and `&path=<remote path>` opens a file in an editor or a folder (in the current window if it is empty, otherwise in a new one). The connection is named by its name or ID. From the command line: `code --open-url "vscode://DavidLouda.remote-bridge/open?connection=prod&path=/var/www"`. Since any web page can open such a link, Remote Bridge always asks before connecting and shows the connection and path; with a master password, you unlock first. Requested in [#30](https://github.com/DavidLouda/remote-bridge/issues/30) — thanks to [@luckman212](https://github.com/luckman212) for the suggestion.
+- **illumos as a connection OS** — new per-connection Operating System option. Shell commands are adapted to illumos' native (non-GNU) tools: `grep` without GNU long options or `-m`, `cp -Rp` instead of `cp -a`, and mode-preserving writes via `cp -p` instead of `chmod --reference`. Server-side search already worked via the `busybox` probe fallback, whose `grep -rnHs` is valid on illumos. Known limitation: the Copilot `#remoteSearch` content search cannot filter by file glob server-side on illumos (no `grep --include`), so `namePattern`/`excludePattern` are not honoured there; the Search view still filters client-side.
 
 ## [3.7.2] - 2026-12-07
 

@@ -620,7 +620,8 @@ export class SshAdapter implements RemoteAdapter {
         const stat = await this.stat(src);
         const recursive = stat.type === vscode.FileType.Directory;
         // copyCmd already uses `cp -p` (single file) and `cp -a` / `cp -Rp` (recursive)
-        // which preserves mode, ownership, and timestamps on POSIX systems.
+        // which preserves mode, ownership, and timestamps on POSIX systems
+        // (illumos uses `-Rp` like macOS — its native cp has no `-a`).
         // PowerShell's Copy-Item preserves attributes by default on Windows.
         const cmd = shell.copyCmd(src, dst, recursive, os);
         let result: ExecResult;

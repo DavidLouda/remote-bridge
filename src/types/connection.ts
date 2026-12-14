@@ -7,7 +7,7 @@ export type ConnectionProtocol = 'ssh' | 'sftp' | 'ftp' | 'ftps';
 export type AuthMethod = 'password' | 'key' | 'agent' | 'keyboard-interactive';
 
 /** Remote server operating system. Determines which shell commands are generated. */
-export type RemoteOS = 'linux' | 'macos' | 'windows';
+export type RemoteOS = 'linux' | 'macos' | 'windows' | 'illumos';
 
 // ─── Connection Configuration ───────────────────────────────────────
 

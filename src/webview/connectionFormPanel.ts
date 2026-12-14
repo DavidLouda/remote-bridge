@@ -529,7 +529,7 @@ export class ConnectionFormPanel {
 
         // Operating system
         const os = data.os as string;
-        if (os === 'macos' || os === 'windows') {
+        if (os === 'macos' || os === 'windows' || os === 'illumos') {
             config.os = os;
         }
         // 'linux' is the default — no need to store explicitly
@@ -896,6 +896,7 @@ export class ConnectionFormPanel {
             <select id="os">
                 <option id="optLinux" value="linux" selected>Linux</option>
                 <option id="optMacos" value="macos">macOS</option>
+                <option id="optIllumos" value="illumos">illumos</option>
                 <option id="optWindows" value="windows">Windows</option>
             </select>
             <div class="hint" id="hintOs">${s.hintOs}</div>
