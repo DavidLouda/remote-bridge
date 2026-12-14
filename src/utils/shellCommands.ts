@@ -370,19 +370,29 @@ export function grepSearch(
     }
     if (os === 'illumos') {
         // illumos /usr/bin/grep is the native grep: no GNU long options
-        // (--color, --include, --exclude-dir) and no --null. -I, -r, -n,
-        // -E, -C and -w are all supported. File-glob and exclude filtering
-        // cannot be expressed here, so fileGlob/excludePattern are not
-        // honoured by this command; the server-side search view filters
-        // results client-side instead.
-        let cmd = `grep -rn -E -I`;
+        // (--color, --include, --exclude-dir) and no --null. -I, -n, -E,
+        // -C and -w are all supported. find picks the files instead, with
+        // the semantics of GNU grep's --include / --exclude-dir (base-name
+        // globs; symlinks are not followed), and never prunes the search
+        // root itself. /dev/null makes grep print the file name even when
+        // find passes a single file.
+        let grep = 'grep -n -E -I';
         if (!caseSensitive) {
-            cmd += ' -i';
+            grep += ' -i';
         }
         if (contextLines > 0) {
-            cmd += ` -C ${contextLines}`;
+            grep += ` -C ${contextLines}`;
         }
-        cmd += ` -e '${escapedPattern}' -- ${p} | head -n ${maxResults}`;
+        let cmd = `find ${p}`;
+        if (excludePattern) {
+            const rootGlob = argPath(path, os).replace(/[\\*?[]/g, '\\$&').replace(/'/g, "'\\''");
+            cmd += ` \\( ! -path '${rootGlob}' -type d -name '${excludePattern.replace(/'/g, "'\\''")}' \\) -prune -o`;
+        }
+        cmd += ' -type f';
+        if (fileGlob) {
+            cmd += ` -name '${fileGlob.replace(/'/g, "'\\''")}'`;
+        }
+        cmd += ` -exec ${grep} -e '${escapedPattern}' /dev/null {} + | head -n ${maxResults}`;
         // head's exit code hides grep failures, so check the root explicitly
         return `${rootCheck(p)} && ${cmd} || ${ROOT_MISSING_FALLBACK(p)}`;
     }
@@ -428,15 +438,19 @@ export function grepInFile(
         return `$ErrorActionPreference = 'Stop'; @(Get-Content -LiteralPath ${p}).Count; $m = @(Select-String -LiteralPath ${p} ${ctxFlag}-Pattern '${escapedPattern}' | Select-Object -First ${maxResults}); if ($m.Count -eq 0) { exit 1 }; $m | ForEach-Object { $_.ToString() }`;
     }
     if (os === 'illumos') {
-        // No -m on illumos grep: cap the output with head instead. The exit
-        // code is then head's, so a no-match run exits 0 with only the line
-        // count on stdout; callers treat an empty match body as no matches.
-        let cmd = `_t=${lineCountExpr(p)} && echo "$_t" && grep -n -E -I`;
+        // No -m on illumos grep. A quiet grep first exits with grep's own
+        // status (1 = no match, 2 = error) like the Linux form; awk then does
+        // what GNU -m does: after maxResults matches ("N:" lines) it prints up
+        // to contextLines more lines as trailing context ("N-", a later match
+        // included) and stops, so context lines and "--" separators do not
+        // use up the limit. Only old-awk features (no -v, sub or gsub), so
+        // any awk on illumos runs it.
+        let grep = 'grep -n -E -I';
         if (contextLines > 0) {
-            cmd += ` -C ${contextLines}`;
+            grep += ` -C ${contextLines}`;
         }
-        cmd += ` -e '${escapedPattern}' -- ${p} | head -n ${maxResults}`;
-        return cmd;
+        const cap = `{ if (c >= ${maxResults}) { if ($0 !~ /^[0-9]+[-:]/ || t >= ${contextLines}) exit; if ($0 ~ /^[0-9]+:/) { i = index($0, ":"); print substr($0, 1, i - 1) "-" substr($0, i + 1) } else print; t = t + 1; next } if ($0 ~ /^[0-9]+:/) c = c + 1; print }`;
+        return `_t=${lineCountExpr(p)} && echo "$_t" && { grep -q -E -I -e '${escapedPattern}' -- ${p}; _rc=$?; [ "$_rc" -eq 0 ] || exit "$_rc"; } && ${grep} -e '${escapedPattern}' -- ${p} | awk '${cap}'`;
     }
     // Linux & macOS: line count + grep with context
     let cmd = `_t=${lineCountExpr(p)} && echo "$_t" && grep -n -E -I --color=never`;
