@@ -497,5 +497,13 @@
   "Delete All Connections and Reset": "Smazat všechna připojení a resetovat",
   "Reset the forgotten master password?": "Resetovat zapomenuté hlavní heslo?",
   "Master password reset. All connections were deleted.": "Hlavní heslo bylo resetováno. Všechna připojení byla smazána.",
-  "Forgot Password?": "Zapomenuté heslo?"
+  "Forgot Password?": "Zapomenuté heslo?",
+  "The Remote Bridge link does not say which connection to open.": "Odkaz Remote Bridge neuvádí, které připojení se má otevřít.",
+  "Unsupported Remote Bridge link: {0}": "Nepodporovaný odkaz Remote Bridge: {0}",
+  "No saved connection named \"{0}\".": "Žádné uložené připojení s názvem „{0}“ neexistuje.",
+  "Open {0} on {1}?": "Otevřít {0} na {1}?",
+  "Connect to {0}?": "Připojit k {0}?",
+  "A link (for example from a script or a web page) asked Remote Bridge to do this. Continue only if you opened it yourself.": "O tuto akci požádal odkaz (například ze skriptu nebo z webové stránky). Pokračujte, jen pokud jste ho otevřeli sami.",
+  "{0} was not found on {1}.": "Cesta {0} nebyla na {1} nalezena.",
+  "Cannot open {0} on {1}: {2}": "Nelze otevřít {0} na {1}: {2}"
 }

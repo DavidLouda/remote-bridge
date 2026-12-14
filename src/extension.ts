@@ -32,6 +32,7 @@ import { SyncService } from './services/syncService';
 import { RecentConnectionsService } from './services/recentConnectionsService';
 import { PerfLogger } from './services/perfLogger';
 import { buildRemoteUri, parseRemoteUri } from './utils/uriParser';
+import { findConnectionForLink, parseOpenLink, resolveLinkPath } from './utils/openLink';
 import {
     createWorkspaceFile,
     isOurWorkspaceFile,
@@ -1477,33 +1478,120 @@ function registerCommands(
     );
 
     // Unlock Master Password
-    context.subscriptions.push(
-        vscode.commands.registerCommand('remoteBridge.unlockMasterPassword', async () => {
-            if (!encryptionService.isEnabled()) {
-                return;
-            }
-            if (encryptionService.isUnlocked()) {
-                return;
-            }
-            const unlocked = await promptMasterPassword(encryptionService);
-            if (unlocked) {
-                await connectionManager.load();
-                applySyncRegistration();
-                if (encryptionService.isEnabled()) {
-                    const secCfg = vscode.workspace.getConfiguration('remoteBridge.security');
-                    if (secCfg.get<boolean>('syncConnections')) {
-                        syncService?.scheduleRetry();
-                    }
+    const unlockMasterPassword = async (): Promise<void> => {
+        if (!encryptionService.isEnabled()) {
+            return;
+        }
+        if (encryptionService.isUnlocked()) {
+            return;
+        }
+        const unlocked = await promptMasterPassword(encryptionService);
+        if (unlocked) {
+            await connectionManager.load();
+            applySyncRegistration();
+            if (encryptionService.isEnabled()) {
+                const secCfg = vscode.workspace.getConfiguration('remoteBridge.security');
+                if (secCfg.get<boolean>('syncConnections')) {
+                    syncService?.scheduleRetry();
                 }
-                // Remote folders opened while the store was locked failed to
-                // resolve their connection: reconnect them and refresh the Explorer.
-                void reconnectOpenRemoteFolders(fsProvider, manualDisconnectIds).then(async () => {
-                    if (vscode.workspace.workspaceFolders?.some(wf => wf.uri.scheme === 'remote-bridge')) {
-                        await vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
-                    }
-                });
             }
+            // Remote folders opened while the store was locked failed to
+            // resolve their connection: reconnect them and refresh the Explorer.
+            void reconnectOpenRemoteFolders(fsProvider, manualDisconnectIds).then(async () => {
+                if (vscode.workspace.workspaceFolders?.some(wf => wf.uri.scheme === 'remote-bridge')) {
+                    await vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
+                }
+            });
+        }
+    };
+    // Requests that overlap (the prompt at startup and a link opened at the same
+    // time) share one prompt instead of replacing each other's input box.
+    let unlockInFlight: Promise<void> | undefined;
+    context.subscriptions.push(
+        vscode.commands.registerCommand('remoteBridge.unlockMasterPassword', () => {
+            if (!unlockInFlight) {
+                unlockInFlight = unlockMasterPassword().finally(() => { unlockInFlight = undefined; });
+            }
+            return unlockInFlight;
         })
+    );
+
+    // Open from a link: <scheme>://DavidLouda.remote-bridge/open?connection=<name or ID>&path=<remote path>
+    // lets scripts and other apps open a saved connection, or a folder or file on it.
+    // Any web page can open such a link, so nothing happens without a confirmation.
+    const handleOpenLink = async (uri: vscode.Uri): Promise<void> => {
+        const parsed = parseOpenLink(uri.path, uri.query);
+        if (!parsed.ok) {
+            vscode.window.showErrorMessage(parsed.reason === 'missingConnection'
+                ? vscode.l10n.t('The Remote Bridge link does not say which connection to open.')
+                : vscode.l10n.t('Unsupported Remote Bridge link: {0}', uri.toString(true)));
+            return;
+        }
+        if (encryptionService.isEnabled() && !encryptionService.isUnlocked()) {
+            await vscode.commands.executeCommand('remoteBridge.unlockMasterPassword');
+            if (!encryptionService.isUnlocked()) {
+                return;
+            }
+        }
+
+        const connection = findConnectionForLink(connectionManager.getConnections(), parsed.request.connection);
+        if (!connection) {
+            vscode.window.showErrorMessage(
+                vscode.l10n.t('No saved connection named "{0}".', parsed.request.connection)
+            );
+            return;
+        }
+        const remotePath = resolveLinkPath(connection.remotePath, parsed.request.path);
+
+        const action = remotePath ? vscode.l10n.t('Open') : vscode.l10n.t('Connect');
+        const choice = await vscode.window.showWarningMessage(
+            remotePath
+                ? vscode.l10n.t('Open {0} on {1}?', remotePath, connection.name)
+                : vscode.l10n.t('Connect to {0}?', connection.name),
+            {
+                modal: true,
+                detail: `${connection.username}@${connection.host}:${connection.port}\n\n`
+                    + vscode.l10n.t('A link (for example from a script or a web page) asked Remote Bridge to do this. Continue only if you opened it yourself.'),
+            },
+            action
+        );
+        if (choice !== action) {
+            return;
+        }
+
+        const node: TreeConnectionNode = { type: 'connection', connection };
+        if (!remotePath) {
+            // Same as Connect in the Connections panel.
+            await vscode.commands.executeCommand('remoteBridge.connect', node);
+            return;
+        }
+        if ((await connectItems([node])).length === 0) {
+            return; // connectItems reported the error
+        }
+
+        const target = buildRemoteUri(connection.id, remotePath);
+        let stat: vscode.FileStat;
+        try {
+            stat = await fsProvider.stat(target);
+        } catch (err) {
+            vscode.window.showErrorMessage(
+                err instanceof vscode.FileSystemError && err.code === 'FileNotFound'
+                    ? vscode.l10n.t('{0} was not found on {1}.', remotePath, connection.name)
+                    : vscode.l10n.t('Cannot open {0} on {1}: {2}', remotePath, connection.name, err instanceof Error ? err.message : String(err))
+            );
+            return;
+        }
+        if (stat.type & vscode.FileType.Directory) {
+            // Like `code <folder>`: reuse an empty window, otherwise open a new one.
+            const windowHasFolders = (vscode.workspace.workspaceFolders?.length ?? 0) > 0
+                || vscode.workspace.workspaceFile !== undefined;
+            await vscode.commands.executeCommand('vscode.openFolder', target, { forceNewWindow: windowHasFolders });
+        } else {
+            await vscode.commands.executeCommand('vscode.open', target);
+        }
+    };
+    context.subscriptions.push(
+        vscode.window.registerUriHandler({ handleUri: (uri) => handleOpenLink(uri) })
     );
 
     // Lock Master Password

@@ -497,5 +497,13 @@
   "Delete All Connections and Reset": "すべての接続を削除してリセット",
   "Reset the forgotten master password?": "忘れたマスターパスワードをリセットしますか？",
   "Master password reset. All connections were deleted.": "マスターパスワードをリセットしました。すべての接続が削除されました。",
-  "Forgot Password?": "パスワードを忘れた場合"
+  "Forgot Password?": "パスワードを忘れた場合",
+  "The Remote Bridge link does not say which connection to open.": "Remote Bridge のリンクに、開く接続が指定されていません。",
+  "Unsupported Remote Bridge link: {0}": "サポートされていない Remote Bridge のリンク: {0}",
+  "No saved connection named \"{0}\".": "「{0}」という名前の保存済み接続はありません。",
+  "Open {0} on {1}?": "{1} の {0} を開きますか？",
+  "Connect to {0}?": "{0} に接続しますか？",
+  "A link (for example from a script or a web page) asked Remote Bridge to do this. Continue only if you opened it yourself.": "リンク (スクリプトや Web ページなど) が Remote Bridge にこの操作を要求しました。自分でリンクを開いた場合にのみ続行してください。",
+  "{0} was not found on {1}.": "{1} に {0} が見つかりませんでした。",
+  "Cannot open {0} on {1}: {2}": "{1} の {0} を開けません: {2}"
 }

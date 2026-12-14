@@ -66,6 +66,7 @@ Work with remote file systems over **SSH**, **SFTP**, **FTP**, and **FTPS** dire
   - Total Commander FTP plugin (`wcx_ftp.ini`; FTP and FTPS)
 - Every importer opens a **preview** where you can review and uncheck individual entries before anything is written. Duplicate targets are flagged and unchecked by default.
 - **Export** to JSON (all connections, re-importable; optional password inclusion) or SSH Config (SSH/SFTP connections)
+- **Open from a link or script** — `vscode://DavidLouda.remote-bridge/open?connection=<name>&path=<path>` opens a saved connection, folder or file (see [Opening Connections from Links and Scripts](#opening-connections-from-links-and-scripts))
 
 ### 🔐 Security
 - Individual passwords stored securely in **VS Code SecretStorage**
@@ -305,6 +306,30 @@ All commands are accessible via `Ctrl+Shift+P` (or `Cmd+Shift+P` on Mac):
 | Remote Bridge: Search Connections | Open a small search box and live-filter the saved connections tree |
 | Remote Bridge: Change Permissions | Set file or folder permissions in octal format (active when a remote file or folder is selected in the Explorer) |
 | Remote Bridge: Search Remote Files | Search file contents on the server (ripgrep / grep over SSH); results appear in the **Remote Search** view |
+
+### Opening Connections from Links and Scripts
+
+Scripts, shortcuts and other apps can open a saved connection with a link:
+
+| Link | What it does |
+|------|--------------|
+| `vscode://DavidLouda.remote-bridge/open?connection=prod` | Same as **Connect** on the connection named `prod` |
+| `vscode://DavidLouda.remote-bridge/open?connection=prod&path=/etc/nginx/nginx.conf` | Connects and opens the file in an editor |
+| `vscode://DavidLouda.remote-bridge/open?connection=prod&path=/var/www` | Connects and opens the folder: in the current window if it is empty, otherwise in a new window |
+
+- `connection` is the connection's name (not case-sensitive) or its ID.
+- `path` is optional. A path without a leading `/` starts at the connection's remote path.
+- Percent-encode spaces and other special characters (a space is `%20`). Names and paths that contain `&` are not supported.
+
+From the command line:
+
+```bash
+code --open-url "vscode://DavidLouda.remote-bridge/open?connection=prod&path=/var/www"
+```
+
+You can also hand the link to the system: `open "vscode://…"` on macOS, `Start-Process "vscode://…"` in PowerShell, `xdg-open "vscode://…"` on Linux. VS Code Insiders uses `vscode-insiders://`.
+
+Any web page can open such a link too, so Remote Bridge always asks before it connects and shows the connection and path. VS Code itself may also ask whether Remote Bridge may open the link. With a master password, you unlock first.
 
 ## Importing Connections
 

@@ -497,5 +497,13 @@
   "Delete All Connections and Reset": "Supprimer toutes les connexions et réinitialiser",
   "Reset the forgotten master password?": "Réinitialiser le mot de passe principal oublié ?",
   "Master password reset. All connections were deleted.": "Mot de passe principal réinitialisé. Toutes les connexions ont été supprimées.",
-  "Forgot Password?": "Mot de passe oublié ?"
+  "Forgot Password?": "Mot de passe oublié ?",
+  "The Remote Bridge link does not say which connection to open.": "Le lien Remote Bridge n'indique pas quelle connexion ouvrir.",
+  "Unsupported Remote Bridge link: {0}": "Lien Remote Bridge non pris en charge : {0}",
+  "No saved connection named \"{0}\".": "Aucune connexion enregistrée nommée « {0} ».",
+  "Open {0} on {1}?": "Ouvrir {0} sur {1} ?",
+  "Connect to {0}?": "Se connecter à {0} ?",
+  "A link (for example from a script or a web page) asked Remote Bridge to do this. Continue only if you opened it yourself.": "Un lien (par exemple depuis un script ou une page web) a demandé à Remote Bridge de faire ceci. Continuez uniquement si vous l'avez ouvert vous-même.",
+  "{0} was not found on {1}.": "{0} est introuvable sur {1}.",
+  "Cannot open {0} on {1}: {2}": "Impossible d'ouvrir {0} sur {1} : {2}"
 }

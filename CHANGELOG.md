@@ -5,6 +5,11 @@ All notable changes to the **Remote Bridge** extension will be documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Open a connection from a link or script** — `vscode://DavidLouda.remote-bridge/open?connection=<name>` connects to a saved connection (same as **Connect** in the Connections panel), and `&path=<remote path>` opens a file in an editor or a folder (in the current window if it is empty, otherwise in a new one). The connection is named by its name or ID. From the command line: `code --open-url "vscode://DavidLouda.remote-bridge/open?connection=prod&path=/var/www"`. Since any web page can open such a link, Remote Bridge always asks before connecting and shows the connection and path; with a master password, you unlock first. Requested in [#30](https://github.com/DavidLouda/remote-bridge/issues/30) — thanks to [@luckman212](https://github.com/luckman212) for the suggestion.
+
 ## [3.7.2] - 2026-12-07
 
 ### Added

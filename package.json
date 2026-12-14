@@ -33,7 +33,8 @@
   "l10n": "./l10n",
   "activationEvents": [
     "onFileSystem:remote-bridge",
-    "onChatParticipant:remote-bridge.bridge"
+    "onChatParticipant:remote-bridge.bridge",
+    "onUri"
   ],
   "contributes": {
     "resourceLabelFormatters": [

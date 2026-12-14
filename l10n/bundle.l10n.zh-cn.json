@@ -497,5 +497,13 @@
   "Delete All Connections and Reset": "删除所有连接并重置",
   "Reset the forgotten master password?": "要重置忘记的主密码吗？",
   "Master password reset. All connections were deleted.": "主密码已重置。所有连接均已删除。",
-  "Forgot Password?": "忘记密码？"
+  "Forgot Password?": "忘记密码？",
+  "The Remote Bridge link does not say which connection to open.": "Remote Bridge 链接未指定要打开的连接。",
+  "Unsupported Remote Bridge link: {0}": "不支持的 Remote Bridge 链接: {0}",
+  "No saved connection named \"{0}\".": "没有名为“{0}”的已保存连接。",
+  "Open {0} on {1}?": "在 {1} 上打开 {0}？",
+  "Connect to {0}?": "连接到 {0}？",
+  "A link (for example from a script or a web page) asked Remote Bridge to do this. Continue only if you opened it yourself.": "某个链接（例如来自脚本或网页）请求 Remote Bridge 执行此操作。仅当链接是你自己打开的时才继续。",
+  "{0} was not found on {1}.": "在 {1} 上找不到 {0}。",
+  "Cannot open {0} on {1}: {2}": "无法在 {1} 上打开 {0}: {2}"
 }
